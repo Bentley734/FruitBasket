@@ -233,7 +233,7 @@ static int install_one(const struct pkg *p) {   // 0: installed
     }
     if (!strcmp(p->slug, APP_SLUG)) {   // itself: phoned starts the new build when the game closes or restarts (host.c pending_apply)
         snprintf(jp, sizeof jp, "%s/pending", dir); FILE *f = fopen(jp, "w"); if (f) fclose(f);
-        status("%s %s installed \xc2\xb7 leave FruitBasket and open it again to use it", p->name, p->version); return 0;
+        status("%s %s installed \xc2\xb7 restart the game to use it", p->name, p->version); return 0;
     }
     if (launch(path)) status("%s %s installed \xc2\xb7 it starts with FruitBasket", p->name, p->version);
     else status("%s %s installed", p->name, p->version);
@@ -274,7 +274,7 @@ static void install_deps(const struct pkg *p) {   // its Depends first (if missi
             status("%s updated", names); return; }
     }
     if (install_one(p)) { copy(g_fail, sizeof g_fail, p->slug); return; }
-    if (names[0]) status("%s %s installed with %s%s", p->name, p->version, names, !strcmp(p->slug, APP_SLUG) ? " \xc2\xb7 leave FruitBasket and open it again" : "");
+    if (names[0]) status("%s %s installed with %s%s", p->name, p->version, names, !strcmp(p->slug, APP_SLUG) ? " \xc2\xb7 restart the game" : "");
     else if (!strcmp(p->kind, "payload")) status(strcmp(p->start, "boot") ? "%s %s installed \xc2\xb7 running" : "%s %s installed \xc2\xb7 it starts at the next boot", p->name, p->version);
 }
 static struct pkg g_all[16]; static int g_nall;   // Update All: the apps to update, in order (g_job_install 2)
@@ -303,7 +303,6 @@ static void stale_load(void) {
     for (char *l = strtok_r(b, "\n", &sv); l && g_nstale < 16; l = strtok_r(NULL, "\n", &sv)) copy(g_stale[g_nstale++], 24, l);
     free(b);
 }
-static int self_pending(const char *slug) { struct stat st; return !strcmp(slug, APP_SLUG) && !stat(FB_APPS "/" APP_SLUG "/pending", &st); }   // (host.c: once you leave it)
 static int stale(const char *slug) {   // updated, the game still shows the old build (phoned/stale; FruitBasket itself: its pending)
     struct stat st; if (!strcmp(slug, APP_SLUG) && !stat(FB_APPS "/" APP_SLUG "/pending", &st)) return 1;
     for (int i = 0; i < g_nstale; i++) if (!strcmp(g_stale[i], slug)) return 1; return 0; }
@@ -542,7 +541,7 @@ static void render_list(void) {
             if (pct >= 0) { snprintf(r1, sizeof r1, pct < 100 ? "%d%%" : "Installing", pct); blue = 1; }
             else if (g_rm[0] && !strcmp(g_rm, slug)) copy(r1, sizeof r1, "Removing");
             else if (!strcmp(g_fail, slug) && !g_busy) copy(r1, sizeof r1, "Failed");
-            else if (in && stale(slug)) { copy(r1, sizeof r1, self_pending(slug) ? "Reopen" : "Restart"); blue = 1; }   // updated: the game shows it after a restart
+            else if (in && stale(slug)) { copy(r1, sizeof r1, "Restart"); blue = 1; }   // updated: the game shows it after a restart
             else if (up) { copy(r1, sizeof r1, "Update"); green = 1; }
             else if (!in) { copy(r1, sizeof r1, "Get"); blue = 1; }
             else if (g_page == 1) copy(r1, sizeof r1, "Installed");
@@ -622,7 +621,7 @@ static void render_details(void) {
         if (pct >= 0 && pct < 100 && !strncmp(st, "Downloading", 11)) snprintf(line, sizeof line, "%s \xc2\xb7 %d%%", st, pct); else copy(line, sizeof line, st);
         fit(t, sizeof t, line, 2 * NAME_W - META_PT * 3, META_PT); snprintf(meta, sizeof meta, "%s%s", bad ? "~COLOR_VALUE_NEGATIVE~" : "~COLOR_PHONE_OS_BLUE~", t);
     } else if (in && stale(in->slug)) {   // updated, the game still shows the old one (host.c stale_write)
-        const char *why = !strcmp(in->slug, "phoned") ? "Updated \xc2\xb7 close the game to finish" : self_pending(in->slug) ? "Updated \xc2\xb7 leave FruitBasket and open it again" : "Updated \xc2\xb7 restart the game to see it";
+        const char *why = !strcmp(in->slug, "phoned") ? "Updated \xc2\xb7 close the game to finish" : "Updated \xc2\xb7 restart the game to see it";
         snprintf(line, sizeof line, "%s \xc2\xb7 %s", t, why); fit(t, sizeof t, line, 2 * NAME_W - META_PT * 3, META_PT); snprintf(meta, sizeof meta, "~COLOR_PHONE_OS_BLUE~%s", t);
     } else { fit(t, sizeof t, meta, 2 * NAME_W - META_PT * 3, META_PT); copy(meta, sizeof meta, t); }
     text_if_changed(2, meta);

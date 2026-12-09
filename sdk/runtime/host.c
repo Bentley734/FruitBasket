@@ -1246,9 +1246,9 @@ static void store_ensure(void) {
     if (!r) { FILE *f = fopen(FB_APPS "/fruitbasket/stop", "w"); if (f) fclose(f); snprintf(g_restart, sizeof g_restart, "fruitbasket"); }   // a running older copy exits; apps_launch starts this one
 }
 
-// FruitBasket updated from inside itself: it keeps running the old build while it's open (the installer), and once you
-// leave it (or the game closes / restarts) the old copy stops and apps_launch starts the new one. A new screen layout:
-// the game keeps the old screen this session (seen_check marks it stale, as any app's)
+// FruitBasket updated from inside itself: it keeps running the old build until the game closes or restarts; then the
+// old copy stops and apps_launch starts the new one. (Swapping it in game, once you left it, crashed the game once: its
+// screen was still loaded while the phone's app list emptied and refilled)
 static void pending_apply(const char *why) {
     struct stat st; if (stat(FB_APPS "/fruitbasket/pending", &st)) return;
     unlink(FB_APPS "/fruitbasket/pending");
@@ -1309,8 +1309,6 @@ int main(void) {
             }
         }
         guard_tick(t);
-        { static double tpend; if (t - tpend > 1.0) { tpend = t;   // FruitBasket updated: its new build takes over once you leave it
-            if (!(g_focus == 1 && g_active >= 0 && !strcmp(A[g_active].slug, "fruitbasket"))) pending_apply("FruitBasket left"); } }
         if (g_pid < 0) continue;
         if (state == 0) {
             int r = install();
