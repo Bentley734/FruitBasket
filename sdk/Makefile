@@ -13,13 +13,18 @@ LLVM_CONFIG ?= $(shell command -v llvm-config 2>/dev/null)
 export LLVM_CONFIG
 
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
-CFLAGS  := -target x86_64-sie-ps5 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
+CFLAGS  := -target x86_64-sie-ps5 -Wl,--build-id=sha1 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
 LAYOUT_DEPS := $(wildcard layout/phonekit/*.py)
 
 all: $(B)/phoned.elf
 
+# its version: FB_VERSION (proto.h; make DEV=1: FB_VERSION.<yymmddHHMM>, test builds that update each other) -
+# build/phoned.version, the repo's "phoned" package; a newer installed one takes over from an older running one
+FB_VER := $(shell sed -n 's/^\#define FB_VERSION *"\([^"]*\)".*/\1/p' $(RT)/proto.h)
 $(B)/phoned.elf: $(RT)/host.c $(RT)/edit.c $(RT)/proto.h $(RT)/fbutil.h $(RT)/sha256.h $(B)/files.h $(B)/caves.h $(B)/store.h
-	$(CC) $(CFLAGS) -o $@ $(RT)/host.c -lkernel_sys
+	$(eval PV := $(FB_VER)$(if $(DEV),.$(shell date +%y%m%d%H%M)))
+	$(CC) $(CFLAGS) -DPHONED_VERSION='"$(PV)"' -DFB_STAMP='"PHSTAMP:$(shell cat $^ | sha1sum | cut -c1-16):$(shell stat -c %Y $^ | sort -n | tail -1)"' -o $@ $(RT)/host.c -lkernel_sys
+	echo $(PV) > $(B)/phoned.version
 
 $(B)/files.h: $(LAYOUT_DEPS)
 	python3 -c 'import sys; sys.path.insert(0, "layout"); from phonekit import framework; framework.build(sys.argv[1])' $(B)

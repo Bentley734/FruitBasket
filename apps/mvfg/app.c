@@ -27,6 +27,13 @@
 #include <unistd.h>
 #include "phone.h"
 #include "app_gen.h"
+#include "proto.h"
+#include "fbutil.h"
+#ifdef MVFG_MAIN
+#define PAYLOAD "ps5_mvfg_main"   // apps/mvfg_main: ps5-mvfg's main builds
+#else
+#define PAYLOAD "ps5_mvfg"
+#endif
 
 #define FG "/data/ps5-fg/"
 #define SW FG "switches/"
@@ -57,24 +64,39 @@ static void set_style(int s) {
 }
 
 // the live line: real fps and frames per real one (ps5-lsfg-run.txt), temperatures and power (ps5-fg-sensors.txt)
-static int grab(const char *path, char *buf, size_t n) {
+static int grab(const char *path, char *buf, size_t n) {   // only a file written in the last 15 s (MVFG leaves its last one behind)
+    struct stat st; if (stat(path, &st) || st.st_mtime + 15 < time(NULL)) return -1;
     FILE *f = fopen(path, "r"); if (!f) return -1;
     size_t k = fread(buf, 1, n - 1, f); buf[k] = 0; fclose(f); return 0;
 }
-static void live_line(void) {
-    char b[8192], out[160] = ""; size_t o = 0;
+static void live_line(void) {   // as ps5-mvfg's overlay: a line each, gray labels
+    #define LB "~COLOR_GRAY_MID~"
+    char b[8192], out[320] = ""; size_t o = 0;
+    #define OUT(...) do { int n_ = snprintf(out + o, sizeof out - o, __VA_ARGS__); if (n_ > 0 && o + n_ < sizeof out) o += n_; } while (0)
     if (!grab(FG "logs/ps5-lsfg-run.txt", b, sizeof b)) {
         const char *m = strstr(b, "measured real interval "), *g = strstr(b, "multi: gens ");
         double fps = 0; int gens = 0;
         if (m && (m = strchr(m, '('))) fps = atof(m + 1);
         if (g) gens = atoi(g + 12);
-        if (fps > 1) o += (size_t)snprintf(out + o, sizeof out - o, "%d REAL  \xe2\x80\xa2  %d TOTAL", (int)(fps + 0.5), (int)(fps * (1 + gens) + 0.5));
+        if (fps > 1) OUT("%d " LB "REAL~s~   %d " LB "TOTAL~s~", (int)(fps + 0.5), (int)(fps * (1 + gens) + 0.5));
     }
     if (!grab(FG "logs/ps5-fg-sensors.txt", b, sizeof b)) {
-        const char *c = strstr(b, "cpu_c="), *g = strstr(b, "gpu_c="), *w = strstr(b, "power_w=");
-        if (c && g) o += (size_t)snprintf(out + o, sizeof out - o, "%sCPU %d\xc2\xb0  \xe2\x80\xa2  GPU %d\xc2\xb0", o ? "  \xe2\x80\xa2  " : "", atoi(c + 6), atoi(g + 6));
-        if (w) snprintf(out + o, sizeof out - o, "  \xe2\x80\xa2  %d W", atoi(w + 8));
+        const char *c = strstr(b, "cpu_c="), *cp = strstr(b, "cpu_pct="), *g = strstr(b, "gpu_c="), *gm = strstr(b, "gpu_mhz="),
+                   *f = strstr(b, "fan_pct="), *w = strstr(b, "power_w=");
+        if (c) { OUT("%s" LB "CPU~s~  %d\xc2\xb0" "C", o ? "~n~" : "", atoi(c + 6)); if (cp) OUT("   %d%%", atoi(cp + 8)); }
+        if (g) { OUT("%s" LB "GPU~s~  %d\xc2\xb0" "C", o ? "~n~" : "", atoi(g + 6)); if (gm) OUT("   %d MHz", atoi(gm + 8)); }
+        if (f) OUT("%s" LB "FAN~s~  %d%%", o ? "~n~" : "", atoi(f + 8));
+        if (w) OUT("%s" LB "APU~s~  %d W", o ? "~n~" : "", atoi(w + 8));
     }
+    if (!o) {   // not running: why, and where its switch is (FruitBasket: the payload package PAYLOAD)
+        struct stat st;
+        if (stat(FB_APPS "/" PAYLOAD "/app.elf", &st)) OUT("~COLOR_VALUE_NEGATIVE~NOT INSTALLED~s~~n~" LB "Install it: FruitBasket \xe2\x86\x92 Apps \xe2\x86\x92 " APP_NAME "~s~");
+        else if (!stat(FB_APPS "/" PAYLOAD "/disabled", &st)) OUT("~COLOR_VALUE_NEGATIVE~OFF~s~~n~" LB "Turn it on: FruitBasket \xe2\x86\x92 Installed \xe2\x86\x92 " APP_NAME " \xe2\x86\x92 Includes~s~");
+        else if (fb_running("name auto-ps5-mvfg.elf; lock " FG "state/auto.pid")) OUT(LB "Frame gen loads once you're in the world~s~");   // (its launcher runs: this game is still loading)
+        else OUT("~COLOR_VALUE_NEGATIVE~NOT RUNNING~s~~n~" LB "It starts with FruitBasket, before the game: send FruitBasket, then launch the game~s~");
+    }
+    #undef OUT
+    #undef LB
     phone_text(0, out[0] ? out : " ");
 }
 

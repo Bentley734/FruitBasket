@@ -9,6 +9,7 @@ bar with drawn icons. Dark (black page, near-black cells, white text, blue links
 Sizes are iOS points (pt(v): game units). apps/hello and apps/mvfg use it; apps/fruitbasket has its own copy (with a
 light mode)."""
 from . import ui
+from . import picture as ui_picture
 from .ui import LP, FILL, CENTER, rect, label, panel, stack, image, focusable, selectable, adjustable, event, bind_alpha, \
     bind_text, focus_binding, merge, page_link, row_nav, nav
 
@@ -82,7 +83,7 @@ def bar_button(app, name, text_, behaviors, right=False, chevron=False):
     """A blue text button in the nav bar (left, or right); chevron: a back arrow before it."""
     from .app import text_w
     k = [rect('RECT_Hilite', color=HILITE, radius=24, lp=FILL(), binding=focus_binding())]
-    if chevron: k.append(image('IMG_Back', app.picture(icon('back'), 128, fit=True), LP(pt(14), pt(20), ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(pt(6), 0, 0, 0)), color=LINK))
+    if chevron: k.append(image('IMG_Back', app.picture(icon('back'), 128, fit=True, tex=ui_picture.SHARED['back']), LP(pt(14), pt(20), ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(pt(6), 0, 0, 0)), color=LINK))
     k.append(label('TXT_' + name, text_, 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(pt(24) if chevron else pt(10), 0, 0, 0)), color=LINK, size=pt(17)))
     btn = panel('BTN_%s_%d' % (name, app.current_page), k, LP((pt(30) if chevron else pt(20)) + int(text_w(text_, pt(17))), 80), behaviors)
     return stack('STACK_Bar' + ('R' if right else 'L'), [btn], LP(ha='HALIGN_RIGHT' if right else 'HALIGN_LEFT', va='VALIGN_CENTER', m=(0, 0, pt(8), 0) if right else (pt(4), 0, 0, 0)),
@@ -124,3 +125,46 @@ def cell(name, text_, sub=None, value=None, value_binding=None, text_color=None,
 def group(name, rows):
     """A grouped section: hairline, rows (build the last with sep=False), hairline; Up / Down step through it."""
     return stack('GRP_' + name, [hair('RECT_Top')] + rows + [hair('RECT_Bottom')], LP(), padding=0, behaviors=[nav(None)])
+
+SDK_URL = 'https://github.com/hadobedo/FruitBasket'
+def made_with(name='BTN_MadeWith', text_='Made with FruitBasket SDK', url=SDK_URL, color=None, hilite=None, size=None, lp=None, binding=None, stack_name='STACK_MadeWith'):
+    """A centred, underlined link line (Cross: the browser), for the bottom of an app's main page. In a navigable of its
+    own: a lone focusable between navigable groups is skipped."""
+    from .ui import link
+    from .app import text_w
+    c, size = color or LINK, size or pt(15); w = int(text_w(text_, size)) + 8; h = pt(44)
+    k = [rect('RECT_Hilite', color=hilite or HILITE, lp=FILL(), binding=focus_binding()),
+         label('TXT_MadeWith', text_, 'WIDGET_SUBHEADER_TEXT', LP(w, ha='HALIGN_CENTER', va='VALIGN_CENTER'), color=c, size=size, halign='CENTER'),
+         rect('RECT_Underline', color=c, lp=LP(w - 8, 3, ha='HALIGN_CENTER', va='VALIGN_CENTER', m=(0, int(size * 1.25), 0, 0)))]
+    btn = panel(name, k, LP(h=h, m=(0, pt(18), 0, pt(18))), [focusable(), selectable(link(url))])
+    return stack(stack_name, [btn], lp or LP(), padding=0, behaviors=[nav(None)], binding=binding)
+
+def about(app):
+    """The About page in this look: the app's icon, name and "by" line, its links as a grouped table (Cross: the
+    browser), text sections (about=dict(sections=...)), and its note (App(about=dict(note=...))) as a made_with() link. phonekit's App uses it for every app."""
+    a = app.about; x = pt(15); rows = []
+    if app.icon_texture:
+        rows.append(image('IMG_AboutIcon', app.icon_texture, LP(pt(76), pt(76), ha='HALIGN_CENTER', m=(0, pt(26), 0, 0))))
+    rows.append(label('TXT_AboutName', app.name, 'WIDGET_HEADER_TEXT', LP(ha='HALIGN_CENTER', m=(0, pt(12), 0, 0)), color=INK, size=pt(22)))
+    if a.get('by'): rows.append(label('TXT_AboutBy', a['by'], 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_CENTER', m=(0, pt(4), 0, 0)), color=GRAY, size=pt(15)))
+    links = a.get('links', [])
+    if links:
+        cells = []
+        for i, l in enumerate(links):   # (label, handle[, url])
+            k, v = l[0], l[1]; last = i == len(links) - 1; url = l[2] if len(l) > 2 else None
+            lg = app.logo_image('IMG_LinkLogo', k, pt(20), x, LINK); tx = x + (pt(32) if lg else 0)
+            kids = [rect('RECT_Cell', color=CELL, lp=FILL())] + ([rect('RECT_Hilite', color=HILITE, lp=FILL(), binding=focus_binding())] if url else []) \
+                + ([lg] if lg else []) + [
+                label('TXT_LinkKey', k, 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(tx, 0, 0, 0)), color=INK, size=pt(17)),
+                label('TXT_LinkValue', v, 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, pt(32) if url else x, 0)), color=GRAY, size=pt(17))]
+            if url: kids.append(label('TXT_Chevron', '>', 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, x, 0)), color=HAIR, size=pt(17)))
+            if not last: kids.append(hair('RECT_Sep', LP(h=3, va='VALIGN_BOTTOM', m=(tx, 0, 0, 0))))
+            cells.append(panel('PAN_Link%d' % i, kids, LP(h=pt(44)), [focusable(), selectable(ui.link(url))] if url else None))
+        rows += [section('TXT_LinksTitle', 'Links'), group('Links', cells)]
+    for j, (hdr, lines) in enumerate(a.get('sections', [])):   # about=dict(sections=[(header, [line, ...])]): plain text rows
+        cells = [panel('PAN_Sec%d_%d' % (j, i), [rect('RECT_Cell', color=CELL, lp=FILL()),
+                 label('TXT_SecLine', t, 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(x, 0, x, 0)), color=INK, size=pt(15))]
+                 + ([] if i == len(lines) - 1 else [hair('RECT_Sep', LP(h=3, va='VALIGN_BOTTOM', m=(x, 0, 0, 0)))]), LP(h=pt(34))) for i, t in enumerate(lines)]
+        rows += [section('TXT_SecTitle%d' % j, hdr), group('Sec%d' % j, cells)]
+    if a.get('note'): rows.append(made_with(text_=a['note']))
+    return stack('STACK_About', rows, LP(), padding=0)

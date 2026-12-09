@@ -99,10 +99,13 @@ look.group('Main', [look.cell('ROW_A', 'Name', value_binding=bind_text(TEXT(0)),
 
 Icons: `home`, `apps`, `sparkle`, `sliders`, `patch`, `expand`, `info`, `back`.
 
+`look.made_with()` is an underlined "Made with FruitBasket SDK" link for the bottom of the main page. Cross opens
+the SDK's GitHub page in the browser.
+
 ### Live values
 
 Each app has 3 ints and 6 texts. Bind them in the layout with `INT(i)` and `TEXT(i)`. Set them from C. Text 3 is
-the card's, ints are shared by every binding on the screen (32 at most each).
+the card model's and the game cuts it short (a 90-byte text showed as "INCLUDE…"): put long texts in 0–2, 4 or 5; ints are shared by every binding on the screen (32 at most each).
 
 | binding | effect |
 | --- | --- |
@@ -131,6 +134,11 @@ lists filled by `app.c`, a details page.
 `tex = app.picture('file.png', 128)` returns a texture name for `image()`. The phone draws only game textures, so the
 host paints your image over a borrowed one while the app runs (`phonekit.picture.POOL`). Up to 24 per app. Keep image
 files out of the repo unless you own them.
+
+Apps running together can't hold the same texture: the host refuses it to the app that registers second, which then
+shows the other app's images. Every app picks from the same pool in the same order, so give an app with its own
+pictures a reserved set (`picture.RESERVED`). Images every app draws the same (link logos, look's back chevron) use
+`picture.SHARED`.
 
 ### Events
 
@@ -184,3 +192,16 @@ The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 - pictures replace borrowed game textures: 21 available
 - no text input, notifications or sounds yet
 - icons reach the home grid 20–30 frames after the game's own (the grid is patched from the script thread)
+
+## Payloads in a repo
+
+A payload (an ELF without a phone app) goes in `repo/*.json` (`make repo`; fields in `sdk/tools/repo.py`). An app lists
+it in `depends`; FruitBasket shows it under the app's Includes, with an on/off switch.
+
+| Field | |
+|---|---|
+| `start` | `boot`: before the game (from the next boot); `game`: with each game session; else at install |
+| `stop` | `clean`: it watches `/data/fruitbasket/apps/<slug>/stop` and exits; `kill`: FruitBasket ends it by its `running` name (off, uninstall); else it runs until a restart |
+| `running` | How to tell it already runs, so it is never sent twice (sent by hand, or before FruitBasket): `name <process>` (a payload that names its thread), `udp <port>` / `tcp <port>` (its single-instance port on 127.0.0.1, tested by binding), `lock <file>` (`<pid> [<start µs>]`). `;` between; any one is enough |
+
+Give a payload a single-instance check of its own and declare it in `running`.

@@ -205,9 +205,9 @@ def _card_content():           # art | glyph + NAME / title / subtitle / progres
     A = 112; TW = 752 - 2 * 16 - A - 24   # compact (a fifth row of icons must fit): card inner width 752, padding 16, gap 24
     art = panel('PAN_CArt', [rect('RECT_CArtBg', color='COLOR_GRAY_XDARK', radius=14)] + _palette('CGlyph', 72, 72, CINT(2), ACCENT, flags=(0, CARD_HOTKEY))
                 + _palette('CArt', A, A, CINT(3), None, flags=(0, CARD_PLAYING, CARD_CONTROLS, CARD_CONTROLS | CARD_PLAYING)), LP(A, A, ha='HALIGN_LEFT', va='VALIGN_CENTER'))
-    icon = panel('PAN_CIcon', _palette('CIcon', 28, 28, CINT(2), ACCENT, flags=(0, CARD_HOTKEY)), LP(28, 28, va='VALIGN_CENTER', ha='HALIGN_LEFT'))
-    head = stack('STACK_CHead', [icon, label('TXT_CApp', ' ', 'WIDGET_SUBHEADER_TEXT', LP(va='VALIGN_CENTER', ha='HALIGN_LEFT'), color=ACCENT, size=26,
-                                              binding=bind_text(CTEXT(2)))], LP(ha='HALIGN_LEFT'), horizontal=True, padding=8)
+    # (no small glyph by the name: a second palette on CINT(2) took it to 35 bindings, over the game's 32, a crash when
+    # the card's app or Triangle state changed)
+    head = label('TXT_CApp', ' ', 'WIDGET_SUBHEADER_TEXT', LP(TW, ha='HALIGN_LEFT'), color=ACCENT, size=26, binding=bind_text(CTEXT(2)))
     title = label('TXT_CTitle', ' ', 'WIDGET_HEADER_TEXT', LP(TW - CTL_W - 16, ha='HALIGN_LEFT'),   # room for the controls color='COLOR_PURE_WHITE', size=36,
                   binding=bind_text(CTEXT(0)), behaviors=[marquee()], halign='LEFT')
     sub = label('TXT_CSub', ' ', 'WIDGET_SUBHEADER_TEXT', LP(TW - CTL_W - 16, ha='HALIGN_LEFT'),   # room for the controls color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', size=30,
@@ -332,6 +332,8 @@ def check(out):
     for name, p, needle in programs():
         r = apply(p.bytes(), files[origs[name]]); unique(needle, origs[name])
         open(os.path.join(out, 'rbf', name + '.rbf'), 'wb').write(r)
+        from .app import _binding_limit; from .rbftree import parse as _parse
+        _binding_limit(_parse(r)[1], name)   # (over 32 to one value: the game crashes when it changes)
         bad = sum(len(audit.check(f, '%s fragment %d' % (name, i), report=True)) for i, f in enumerate(p.frags))   # our subtrees
         assert not bad, '%s: %d run(s) of game bytes in its program' % (name, bad)
         print('%-18s ok: %d -> %d bytes' % (name, len(files[origs[name]]), len(r)))

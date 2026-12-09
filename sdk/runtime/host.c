@@ -266,7 +266,10 @@ struct app {
     int npages, tabs, single; uint32_t poff[PH_MAXPAGES], psz[PH_MAXPAGES];
     uint64_t soff; uint64_t sbuf;          // where its screen is in the game's buffer (sbuf = that buffer)
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; } pic[PH_MAXPICS];   // stage: a new generation arriving
+    uint32_t build; int stale;             // build: proto.h; stale: shows the build the game saw first this session
+    uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
+    uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
+    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; } pic[PH_MAXPICS];   // stage: a new generation arriving
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
@@ -372,10 +375,40 @@ static void uninstall(void) {
     unhook(SITE, ORIG, CAVE, 1); unhook(ESITE, EORIG, ECAVE, 1); unhook(WSITE, WORIG, WCAVE, 2); unhook(NSITE, NORIG, NCAVE, 1);
     L("hooks removed");
 }
+// the game keeps the first screen of a name it showed this session: a different build of it (an update) later made it
+// exit (0x8b). Per game: the build each app showed first and its latest bytes; a later build is shown those until a restart
+static void stale_write(void);
+static struct seen { char slug[24]; uint32_t build, ssize; int npages; uint32_t poff[PH_MAXPAGES], psz[PH_MAXPAGES]; uint8_t *screen; } g_seen[PH_MAXAPPS];
+static void seen_reset(void) {   // a new game: nothing shown yet, apps kept on an old build get their own screen back
+    for (int i = 0; i < PH_MAXAPPS; i++) free(g_seen[i].screen); memset(g_seen, 0, sizeof g_seen);
+    for (int k = 0; k < PH_MAXAPPS; k++) { struct app *a = &A[k]; if (!a->used || !a->stale || !a->own) continue;
+        free(a->screen); a->screen = a->own; a->own = NULL; a->ssize = a->sgot = a->osize; a->npages = a->onp;
+        memcpy(a->poff, a->opoff, sizeof a->poff); memcpy(a->psz, a->opsz, sizeof a->psz); a->stale = 0; a->sbuf = 0;
+        L("app %s: its own screen again (a new game)", a->slug); }
+    stale_write();
+}
+static void seen_check(struct app *a) {
+    if (a->stale) return;
+    if (!a->build) return;   // no build id: a Needs screen (a requirement missing: client.c), or an app from before build ids - not tracked (FruityFish's Needs screen and its app are one build)
+    struct seen *s = NULL, *e = NULL;
+    for (int i = 0; i < PH_MAXAPPS; i++) { if (g_seen[i].screen && !strncmp(g_seen[i].slug, a->slug, 24)) s = &g_seen[i]; else if (!g_seen[i].screen && !e) e = &g_seen[i]; }
+    if (s && s->build != a->build) {
+        uint8_t *c = malloc(s->ssize); if (!c) return;
+        memcpy(c, s->screen, s->ssize); a->own = a->screen; a->osize = a->ssize; a->onp = a->npages; memcpy(a->opoff, a->poff, sizeof a->opoff); memcpy(a->opsz, a->psz, sizeof a->opsz);
+        a->screen = c; a->ssize = a->sgot = s->ssize; a->npages = s->npages;
+        memcpy(a->poff, s->poff, sizeof a->poff); memcpy(a->psz, s->psz, sizeof a->psz); a->stale = 1; stale_write();
+        L("app %s: updated, but the game showed its old build this session: that one stays until the game restarts", a->slug); return;
+    }
+    if (!s) s = e; if (!s) return;
+    uint8_t *c = malloc(a->ssize); if (!c) return;
+    memcpy(c, a->screen, a->ssize); free(s->screen); s->screen = c;
+    memcpy(s->slug, a->slug, 24); s->build = a->build; s->ssize = a->ssize; s->npages = a->npages; memcpy(s->poff, a->poff, sizeof s->poff); memcpy(s->psz, a->psz, sizeof s->psz);
+}
 // app screens: copied into the app area once per buffer; the dev-app screen entry (TAB[3]) points at the active app's
 static int place_screen(struct app *a) {
     uint64_t b = rq(BUF); if (!b || !a->ready) return -1;
     if (a->sbuf == b) return 0;
+    seen_check(a);
     if (g_abump + a->ssize > TOTAL + APPAREA) { L("app area full: %s not placed", a->slug); return -1; }
     if (dw(b + g_abump, a->screen, a->ssize)) return -1;
     a->soff = g_abump; a->sbuf = b; g_abump = (g_abump + a->ssize + 63) & ~63ull;
@@ -449,7 +482,7 @@ static int g_ust[5]; static double g_ut[5];   // models 1..4: 0 idle, 2 allocati
 // name is registered are retried (MRETRY times, MRETRY_S apart); after that a name can't be registered again.
 #define MRETRY 5
 #define MRETRY_S 5.0
-static int g_mretry, g_mcan, g_uretry[5], g_ucan[5], g_gretry; static double g_gfail;
+static int g_mlost; static int g_mretry, g_mcan, g_uretry[5], g_ucan[5], g_gretry; static double g_gfail;
 static int areq_idle(void) { uint32_t r = rdw(AREQ); return r != 1 && r != 2 && r != 5 && r != 8; }
 static void waiting(const char *what, double since, double t) {   // logged at 10 s, then every minute
     static double last; if (t - since > 10 && t - last > 60) { last = t; L("%s: still waiting for the game's script thread (%.0f s)", what, t - since); } }
@@ -503,7 +536,7 @@ static void model_tick(double t) {
         return;
     }
     static double tc; if (g_mstate == 4 && t - tc > 1) { tc = t;
-        if (!g_gbusy && !ent_ok(rq(AENT))) { L("model: object gone"); w64(AENT, 0); g_mstate = 9; } }
+        if (!g_gbusy && !ent_ok(rq(AENT))) { L("model: object gone (the game reloaded the phone): making it again"); w64(AENT, 0); g_mstate = 9; g_mlost = 1; } }
 }
 static const char *const MNAME[5] = {MODEL0, MODEL1, MODEL2, MODEL3, MODEL4};
 static uint64_t ment(int k) { return k == 0 ? AENT : k == 1 ? AENT2 : k == 4 ? MENT4 : MENT + (k - 2) * 8; }   // handle-entry cell of model k
@@ -752,7 +785,8 @@ static void tex_probe(void) {
 }
 // textures every app paints with the same image (phonekit picture.SHARED: the credits' logos): several apps may hold one
 static const uint64_t SHARED_KEYS[] = {0x198f742788730ae4ull /* vehicle_searchlight */, 0x015fbb6bae354b16ull /* vehicle_suspension_off */,
-    0xc1214258f5801270ull /* vehicle_anchor */, 0x987d1b09192fc583ull /* vehicle_anchor_off */, 0x4790a0ee9d37062eull /* vehicle_suspension */};
+    0xc1214258f5801270ull /* vehicle_anchor */, 0x987d1b09192fc583ull /* vehicle_anchor_off */, 0x4790a0ee9d37062eull /* vehicle_suspension */,
+    0xc2c36771d08d6e80ull /* vehicle_searchlight_off: look's back chevron */};
 static int pic_shared(uint64_t key) { for (size_t i = 0; i < sizeof SHARED_KEYS / sizeof *SHARED_KEYS; i++) if (SHARED_KEYS[i] == key) return 1; return 0; }
 static struct pic *pic_other(uint64_t key, const struct app *except) {   // another app's picture in this texture
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return &A[k].pic[i];
@@ -763,6 +797,10 @@ static int pic_owner(uint64_t key, const struct app *except) {   // another app 
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return 1;
     return 0;
 }
+static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or claimed) by another picture?
+    for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->tex == tex && q->mem) return 1; }
+    return 0;
+}
 static void pics_tick(double t) {          // every 0.5 s: find each finished picture's texture, paint it, keep it painted
     static double tl; if (t - tl < 0.5 || g_pid < 0) return; tl = t;
     { static double t0; if (!t0) t0 = t; if (t - t0 > 20 && live()) tex_probe(); }
@@ -770,6 +808,9 @@ static void pics_tick(double t) {          // every 0.5 s: find each finished pi
         struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
         if (!p->done) continue;
         if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = tex_find(p); if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = 0; continue; } }
+        if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
+            if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
+            p->tex = 0; continue; }
         if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
             uint8_t first[16];
             if (dr(mem, first, 16)) continue;
@@ -794,12 +835,18 @@ static void pics_release(struct app *a) {  // the textures' own pixels back
     a->npics = 0;
 }
 static void launch_note(const char *slug, int stopped);
+// the app on screen restarted (e.g. FruitBasket reinstalling itself): its old screen stays shown, so when it is back it
+// is the active app again (else page changes and Circle went nowhere and the phone was stuck on that page)
+static char g_was[24]; static double g_wast;
+static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
+static void vpage_force(void);
 static void app_drop(int k, const char *why) {
     struct app *a = &A[k]; if (!a->used) return;
+    char a_slug[24]; memcpy(a_slug, a->slug, sizeof a_slug);
     L("app %s removed (%s)", a->slug, why); launch_note(a->slug, !strcmp(why, "stopped"));
     pics_release(a);
-    free(a->screen); free(a->got); memset(a, 0, sizeof *a);
-    if (g_active == k) { g_active = -1; g_focus = 0; set_int(3, 0); }
+    free(a->screen); free(a->own); free(a->got); memset(a, 0, sizeof *a);
+    if (g_active == k) { g_active = -1; g_focus = 0; set_int(3, 0); memcpy(g_was, a_slug, sizeof g_was); g_wast = phone_now(); }
     if (g_tab3 >= 0 && g_tab3 / 16 == k) screen_switch(-1);
     g_gdirty = 1; card_update();
 }
@@ -819,13 +866,15 @@ static void net_poll(double t) {
             if (k == PH_MAXAPPS || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
             a = &A[k]; memset(a, 0, sizeof *a);
             a->used = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
-            a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; memcpy(a->ev, m.r.ev, sizeof a->ev);
+            a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; memcpy(a->ev, m.r.ev, sizeof a->ev);
             a->id = 0x1000 + (uint32_t)a->glyph * 0x40 + (uint32_t)k;   // the framework tile shows glyph (id - 0x1000) / 0x40
             a->npages = m.r.npages >= 1 && m.r.npages <= PH_MAXPAGES ? m.r.npages : 1; a->single = m.r.flags & PH_REG_SINGLE; a->tabs = a->single ? m.r.tabs : m.r.tabs <= a->npages ? m.r.tabs : 0; { uint32_t o = 0;
                 for (int i = 0; i < a->npages; i++) { a->poff[i] = o; a->psz[i] = a->npages == 1 ? m.r.screen_size : m.r.page_size[i]; o += a->psz[i]; }
                 if (o != m.r.screen_size) { L("app %s refused (page sizes)", m.h.slug); memset(a, 0, sizeof *a); continue; } }
             a->ssize = m.r.screen_size; a->screen = malloc(a->ssize); a->got = calloc((a->ssize + PH_CHUNK - 1) / PH_CHUNK, 1);
             if (!a->screen || !a->got) { app_drop(k, "out of memory"); continue; }
+            for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) a->want[i] = m.r.pic_key[i];
+            a->nwant = m.r.npics < PH_MAXPICS ? m.r.npics : PH_MAXPICS;
             for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) {
                 struct pic *p = &a->pic[a->npics];
                 if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX || pic_owner(m.r.pic_key[i], a)) { L("app %s: picture %d refused (size %u or texture taken)", a->slug, i, m.r.pic_size[i]); break; }
@@ -844,7 +893,9 @@ static void net_poll(double t) {
             if (!a->ready && m.s.off % PH_CHUNK == 0 && m.s.n <= PH_CHUNK && m.s.off + m.s.n <= a->ssize && n >= (ssize_t)(offsetof(struct ph_scr, data) + m.s.n)) {
                 memcpy(a->screen + m.s.off, m.s.data, m.s.n);
                 if (!a->got[m.s.off / PH_CHUNK]) { a->got[m.s.off / PH_CHUNK] = 1; a->sgot += m.s.n; }
-                if (a->sgot == a->ssize) { a->ready = 1; g_gdirty = 1; L("app %s ready (screen complete)", a->slug); card_update(); }
+                if (a->sgot == a->ssize) { a->ready = 1; g_gdirty = 1; L("app %s ready (screen complete)", a->slug); card_update();
+                    if (g_active < 0 && g_was[0] && !strncmp(g_was, a->slug, 24) && phone_now() - g_wast < 60) {
+                        g_was[0] = 0; int pg = g_vpage; set_active((int)(a - A)); g_vpage = pg; vpage_force(); L("app %s: back, still on screen (page %d)", a->slug, pg); } }
             }
             break;
         case PH_INT: if (m.i.i == PH_I_CARD_HOTKEY) { if (a->card_hotkey != (m.i.v != 0)) L("app %s: Triangle %s", a->slug, m.i.v ? "opens it" : "off");   // (resent with every registration)
@@ -871,7 +922,20 @@ static void net_poll(double t) {
         }
     }
 }
-static void apps_timeout(double t) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && t - A[k].heard > PH_TIMEOUT) app_drop(k, "no heartbeat"); }
+static void apps_timeout(double t) {
+    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && t - A[k].heard > PH_TIMEOUT) app_drop(k, "no heartbeat");
+    // an app whose pictures were refused (another app held the textures, e.g. an older build of that app): once they
+    // are free, it registers again and gets them (else it showed the other app's images until it restarted)
+    for (int k = 0; k < PH_MAXAPPS; k++) {
+        struct app *a = &A[k]; if (!a->used || !a->ready || a->npics >= a->nwant || t - a->tfree < 5) continue;
+        a->tfree = t; int free_ = 1;
+        for (int i = a->npics; i < a->nwant; i++) if (pic_owner(a->want[i], a)) { free_ = 0; break; }
+        if (!free_) continue;
+        char slug[24]; memcpy(slug, a->slug, sizeof slug); struct sockaddr_in to = a->addr; uint32_t tok = a->token;
+        L("app %s: its pictures' textures are free: registering it again", slug);
+        app_drop(k, "pictures free"); reply(NULL, &to, PH_RESET, slug, tok);
+    }
+}
 static void send_event(struct app *a, int ev) {
     struct ph_event m; memset(&m, 0, sizeof m);
     m.h.type = PH_EVENT; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = a->token; strncpy(m.h.slug, a->slug, sizeof m.h.slug - 1); m.ev = (uint8_t)ev;
@@ -905,7 +969,6 @@ static void grid_focus(const uint32_t e4[4]) {   // home grid focus: one of ours
 // posts its parent's PAGE_<n> (page 0: the screen's own exit), L1 / R1 (the screen's tab control) the tab before / after.
 #define TAB_R1 0x29eb385cu    // (seen twice in game: R1 -> 29eb385c)
 #define TAB_L1 0xd4e9057du
-static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 #define FDELAY 0.05
 static double g_ftime = -1; static int g_fphase;
 static void vpage_set(int n, const char *why) {
@@ -987,7 +1050,7 @@ static void on_event(uint32_t e4[4]) {
 #define LOADER_PORT 9021
 #define LAUNCH_TRIES 3
 #define LAUNCH_GAP 20.0       // seconds between launches of one app (it registers within ~1 s of starting)
-static struct launch { char slug[24]; int tries, stopped; double last; pid_t game; } g_ln[32];
+static struct launch { char slug[24]; int tries, stopped, want, parked; double last, wantt; pid_t game; } g_ln[32];   // parked: a boot payload waiting for the game to close   // want: switched on (<dir>/start)
 static struct launch *launch_get(const char *slug) {
     for (int i = 0; i < 32; i++) if (g_ln[i].slug[0] && !strncmp(g_ln[i].slug, slug, 24)) return &g_ln[i];
     for (int i = 0; i < 32; i++) if (!g_ln[i].slug[0]) { strncpy(g_ln[i].slug, slug, 23); return &g_ln[i]; }
@@ -1049,24 +1112,33 @@ static void guard_tick(double t) {
     guard_check();
 }
 
-// A payload (app.json "kind": "payload", e.g. a radio or MVFG): it never registers with us, so it is not retried.
+// A payload (app.json "kind": "payload", e.g. a radio or MVFG): it never registers with us, so it is not retried, and
+// it is not sent while its "running" checks (repo Running:, fbutil.h fb_running) find it already running.
 // app.json "start": "boot" - once a console boot, and only while the game isn't running (MVFG: its launcher must be
 // resident before the game starts); "game" - once for each game session (a radio that attaches to one game process;
 // it keeps a single instance itself); else once a boot, whenever. <dir>/booted holds the boot time it was started in
 // (phoned itself is re-sent often).
 static int payload_once(const char *slug, const char *elf, struct launch *l) {
-    char p[256], kind[16] = "", start[8] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
-    char *j = fb_slurp(p, 8192, NULL); fb_json_str(j, "kind", kind, sizeof kind); fb_json_str(j, "start", start, sizeof start); free(j);
+    char p[256], kind[16] = "", start[8] = "", run[256] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
+    char *j = fb_slurp(p, 8192, NULL); fb_json_str(j, "kind", kind, sizeof kind); fb_json_str(j, "start", start, sizeof start);
+    fb_json_str(j, "running", run, sizeof run); free(j);
     if (strcmp(kind, "payload")) return 0;
+    // (switched on while the copy switched off still exits: its check still finds it - tried again for 20 s)
+    int busy = fb_running(run), wait = busy && l->want && phone_now() - l->wantt < 20;
     if (!strcmp(start, "game")) {
-        if (g_pid <= 0 || l->game == g_pid || g_guard) return 1;
-        l->game = g_pid; int r = elf_send(elf); L("payload %s: %s for game %d", slug, r ? "launch failed" : "started", (int)g_pid); return 1;
+        if (g_pid <= 0 || l->game == g_pid || g_guard || wait) return 1;
+        l->game = g_pid; l->want = 0;
+        if (busy) { L("payload %s: already running (%s): not sent again", slug, run); return 1; }
+        int r = elf_send(elf); L("payload %s: %s for game %d", slug, r ? "launch failed" : "started", (int)g_pid); return 1;
     }
-    if (l->tries) return 1;
-    if (!strcmp(start, "boot") && g_pid > 0) { l->tries = 1; L("payload %s: the game is running, starts at the next boot", slug); return 1; }
+    if (wait || (l->tries && !l->want)) return 1;
+    if (!strcmp(start, "boot") && g_pid > 0) { if (!l->parked) L("payload %s: the game is running, starts once it closes", slug); l->parked = 1; return 1; }   // (before the next game: not mid-game)
+    l->parked = 0;
     snprintf(p, sizeof p, FB_APPS "/%s/booted", slug); char *b = fb_slurp(p, 32, NULL); long was = b ? atol(b) : 0; free(b);
     long now = fb_boot_time(); l->tries = 1;
-    if (was && labs(was - now) < 30) { L("payload %s: already started this boot", slug); return 1; }
+    if (was && labs(was - now) < 30 && !l->want) { L("payload %s: already started this boot", slug); return 1; }
+    l->want = 0;
+    if (busy) { L("payload %s: already running (%s): not sent again", slug, run); return 1; }   // (sent by hand, or before this phoned)
     int r = elf_send(elf); L("payload %s: %s", slug, r ? "launch failed" : "started (once a boot)");
     if (!r) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", now); fb_put(p, t, (size_t)n); }
     return 1;
@@ -1075,8 +1147,11 @@ static void apps_launch(double t) {
     DIR *d = opendir(FB_APPS); if (!d) return;
     struct dirent *e; struct stat st; char p[256];
     while ((e = readdir(d))) {
-        if (e->d_name[0] == '.' || strlen(e->d_name) > 23) continue;
-        snprintf(p, sizeof p, FB_APPS "/%s/disabled", e->d_name); if (!stat(p, &st)) continue;
+        if (e->d_name[0] == '.' || strlen(e->d_name) > 23 || !strcmp(e->d_name, "phoned")) continue;   // (phoned's own package: handoff)
+        snprintf(p, sizeof p, FB_APPS "/%s/disabled", e->d_name);
+        if (!stat(p, &st)) { struct launch *l = launch_get(e->d_name); if (l) l->game = 0; continue; }   // (switched off: on again mid-game sends it again)
+        snprintf(p, sizeof p, FB_APPS "/%s/start", e->d_name);   // switched on (FruitBasket): send it again now, even if off and on came between two checks
+        if (!stat(p, &st)) { unlink(p); struct launch *l = launch_get(e->d_name); if (l) { l->want = 1; l->wantt = phone_now(); l->game = 0; } }
         snprintf(p, sizeof p, FB_APPS "/%s/app.elf", e->d_name); if (stat(p, &st)) continue;
         if (time(NULL) - st.st_mtime < 10 && strcmp(e->d_name, "fruitbasket")) continue;   // just installed: its installer starts it
         struct launch *l = launch_get(e->d_name); struct app *a = app_find(e->d_name);
@@ -1091,6 +1166,61 @@ static void apps_launch(double t) {
     closedir(d);
 }
 
+// ---- phoned updates: FruitBasket installs a newer phoned as the package "phoned" (apps/phoned: app.elf, app.json
+// with its version and "restart": required / recommended). This phoned hands over to it - sends it to the ELF loader and
+// exits once it has taken over (OWNER) - at start (an old phoned sent at boot runs the newest installed one) and, after
+// an install, once the game isn't running (a new host mid-game wouldn't know which screens the game showed). One that
+// doesn't take over in 10 s is marked bad (phoned/bad) and not tried again.
+#ifndef PHONED_VERSION
+#define PHONED_VERSION FB_VERSION
+#endif
+#define HOSTPKG FB_APPS "/phoned"
+struct notify_req { char pad[45]; char message[3075]; };   // (the payload SDK's hello_world sample's layout)
+int sceKernelSendNotificationRequest(int, struct notify_req *, size_t, int);
+static void notify(const char *msg) { struct notify_req r; memset(&r, 0, sizeof r); snprintf(r.message, sizeof r.message, "%s", msg); sceKernelSendNotificationRequest(0, &r, sizeof r, 0); L("notified: %s", msg); }
+static long g_tinst;   // the installed phoned package's build stamp (host_newer)
+static int host_newer(char ver[24], char restart[16]) {   // the installed phoned package: newer than this one, not bad
+    char *j = fb_slurp(HOSTPKG "/app.json", 8192, NULL); ver[0] = 0; fb_json_str(j, "version", ver, 24);
+    if (restart) { restart[0] = 0; fb_json_str(j, "restart", restart, 16); } free(j);
+    struct stat st; int c = ver[0] ? fb_vercmp(ver, PHONED_VERSION) : -1;
+    if (c < 0 || stat(HOSTPKG "/app.elf", &st)) return 0;
+    static time_t seen; static long t; if (st.st_mtime != seen) {   // (read again only when it changes)
+        size_t n = 0; char *e = fb_slurp(HOSTPKG "/app.elf", 64 << 20, &n); t = fb_stamp_time(e, n, "PHSTAMP:"); free(e); seen = st.st_mtime; }
+    g_tinst = t;
+    if (!c && t <= fb_stamp_time(fb_stamp, sizeof fb_stamp, "PHSTAMP:")) return 0;   // the same version: newer only by its build stamp
+    char id[64]; snprintf(id, sizeof id, "%s %ld", ver, t);
+    char *b = fb_slurp(PDIR "/bad", 64, NULL); int bad = b && !strcmp(b, id); free(b);
+    return !bad;
+}
+static int g_hostwait;   // a newer phoned installed, waiting for the game to close
+static void stale_write(void) {   // phoned/stale: what waits for a restart (FruitBasket shows it): apps on an old screen, "phoned"
+    FILE *f = fopen(PDIR "/stale.new", "w"); if (!f) return;
+    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && A[k].stale) fprintf(f, "%s\n", A[k].slug);
+    if (g_hostwait) fprintf(f, "phoned\n");
+    fclose(f); rename(PDIR "/stale.new", PDIR "/stale");
+}
+static int handoff(const char *why) {   // 1: the newer phoned took over (this one exits)
+    char ver[24]; if (!host_newer(ver, NULL)) return 0;
+    char was[48] = {0}; { FILE *o = fopen(OWNER, "r"); if (o) { fread(was, 1, sizeof was - 1, o); fclose(o); } }
+    L("phoned %s -> %s (%s): handing over", PHONED_VERSION, ver, why);
+    if (elf_send(HOSTPKG "/app.elf")) { L("phoned %s: the ELF loader didn't take it, tried again later", ver); return 0; }   // (not its fault)
+    for (int i = 0; i < 100; i++) { usleep(100000); char b[48] = {0}; FILE *o = fopen(OWNER, "r"); if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
+        if (b[0] && strcmp(b, was)) { L("phoned %s took over", ver); return 1; } }
+    L("phoned %s didn't start in 10 s: this one stays, and won't try that one again", ver);
+    FILE *f = fopen(PDIR "/bad", "w"); if (f) { fprintf(f, "%s %ld", ver, g_tinst); fclose(f); }
+    g_hostwait = 0; stale_write(); return 0;
+}
+static void host_tick(double t) {   // every 5 s: a newer phoned installed? hand over now, or once the game closes
+    static double tl; if (t - tl < 5) return; tl = t;
+    char ver[24], restart[16]; int newer = host_newer(ver, restart);
+    if (newer && g_pid > 0 && !g_hostwait) {
+        g_hostwait = 1; stale_write(); L("phoned %s installed: it takes over once the game closes", ver);
+        if (!strcmp(restart, "required")) notify("FruitBasket updated: close the game to finish the update");
+    }
+    if (newer && g_pid <= 0) handoff("installed");   // (taken over: the owner check below ends this one)
+    if (!newer && g_hostwait) { g_hostwait = 0; stale_write(); }
+}
+
 static void sha_hex(const void *b, size_t n, char h[65]) { struct sha256 s; sha256_init(&s); sha256_update(&s, b, n); sha256_hex(&s, h); }
 static void store_ensure(void) {
     char ver[16], have[16] = "", want[65] = "", sha[65], bsha[65], why[48] = "";
@@ -1103,18 +1233,38 @@ static void store_ensure(void) {
     if (!elf || n < 4 || memcmp(elf, "\x7f" "ELF", 4)) snprintf(why, sizeof why, "missing");
     else if (!have[0] || fb_vercmp(have, ver) < 0) snprintf(why, sizeof why, "%s -> %s", have[0] ? have : "?", ver);
     else if (want[0] ? strcmp(sha, want) : (!fb_vercmp(have, ver) && strcmp(sha, bsha))) snprintf(why, sizeof why, want[0] ? "damaged" : "differs from the built-in copy");
+    else if (!fb_vercmp(have, ver) && strcmp(sha, bsha) && fb_stamp_time(elf, n, "FBSTAMP:") < fb_stamp_time((const char *)STORE_ELF, STORE_ELF_SIZE, "FBSTAMP:"))
+        snprintf(why, sizeof why, "%s, an older build", have);   // the same version: the built-in one is the newer build
     free(elf); free(j);
     if (!why[0]) { L("FruitBasket app %s installed", have); return; }
-    int r = fb_put(FB_APPS "/fruitbasket/app.elf", STORE_ELF, STORE_ELF_SIZE) || fb_put(FB_APPS "/fruitbasket/app.json", STORE_JSON, STORE_JSON_SIZE);
+    // its app.json with the file's sha256 (else a FruitBasket put there later, e.g. its own update, looked "different from the built-in copy")
+    char js[STORE_JSON_SIZE + 128]; size_t jn = STORE_JSON_SIZE; while (jn && STORE_JSON[jn - 1] != '}') jn--;
+    if (jn) { jn--; while (jn && (STORE_JSON[jn - 1] == '\n' || STORE_JSON[jn - 1] == ' ')) jn--; }
+    int jl = jn ? snprintf(js, sizeof js, "%.*s,\n \"sha256\": \"%s\"\n}\n", (int)jn, (const char *)STORE_JSON, bsha) : 0;
+    int r = fb_put(FB_APPS "/fruitbasket/app.elf", STORE_ELF, STORE_ELF_SIZE) || (jl > 0 ? fb_put(FB_APPS "/fruitbasket/app.json", js, (size_t)jl) : fb_put(FB_APPS "/fruitbasket/app.json", STORE_JSON, STORE_JSON_SIZE));
     L("FruitBasket app %s: %s", why, r ? "install failed" : "installed");
     if (!r) { FILE *f = fopen(FB_APPS "/fruitbasket/stop", "w"); if (f) fclose(f); snprintf(g_restart, sizeof g_restart, "fruitbasket"); }   // a running older copy exits; apps_launch starts this one
+}
+
+// FruitBasket updated from inside itself: it keeps running the old build while it's open (the installer), and once you
+// leave it (or the game closes / restarts) the old copy stops and apps_launch starts the new one. A new screen layout:
+// the game keeps the old screen this session (seen_check marks it stale, as any app's)
+static void pending_apply(const char *why) {
+    struct stat st; if (stat(FB_APPS "/fruitbasket/pending", &st)) return;
+    unlink(FB_APPS "/fruitbasket/pending");
+    FILE *f = fopen(FB_APPS "/fruitbasket/stop", "w"); if (f) fclose(f); snprintf(g_restart, sizeof g_restart, "fruitbasket");
+    L("FruitBasket app: its update takes over (%s)", why);
 }
 
 int main(void) {
     mkdir(ROOT, 0777); mkdir(PDIR, 0777); mkdir(FB_APPS, 0777);
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
-    L("---- FruitBasket %s phoned start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
+    L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
+    if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
+    fb_put(PDIR "/version", PHONED_VERSION "\n", strlen(PHONED_VERSION) + 1);   // (FruitBasket shows it: Installed)
+    unlink(PDIR "/stale");
     store_ensure();
+    pending_apply("phoned started");   // (an older copy still running from before the handoff)
     guard_load();
     char tok[48]; snprintf(tok, sizeof tok, "phoned %d-%.6f", (int)getpid(), phone_now());
     { FILE *o = fopen(OWNER, "w"); if (o) { fputs(tok, o); fclose(o); } }
@@ -1125,15 +1275,24 @@ int main(void) {
       struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(PH_PORT); a.sin_addr.s_addr = htonl(0x7f000001);
       for (int i = 0; i < 50 && bind(g_sock, (struct sockaddr *)&a, sizeof a); i++) usleep(100000);   // an older host may still hold the port
     }
-    int state = 0; uint32_t wseen = 0, eseen = 0, lastcalls = 0, hits[NFILES + 1] = {0}; double towner = 0, tseen = 0, tlog = 0, t0 = phone_now(), tlaunch = 0;
+    int state = 0; uint32_t wseen = 0, eseen = 0, lastcalls = 0, hits[NFILES + 1] = {0}; double towner = 0, tseen = 0, tlog = 0, t0 = phone_now(), tlaunch = 0; int ready = 0;
     struct stat st;
     while (stat(PDIR "/stop", &st)) {
         usleep(state == 2 ? 20000 : 5000);
         double t = phone_now();
         net_poll(t); apps_timeout(t);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
+        host_tick(t);
+        if (!ready && t - t0 > 4) { ready = 1;   // started, its apps and boot payloads launched: say so (the PS5's own notification)
+            notify(g_guard ? "FruitBasket: the game crashed last time - restart the PS5 before playing" : g_pid > 0 ? "FruitBasket is ready - open the phone" : "FruitBasket is ready - launch the game"); }
         if (t - towner > 1.0) { towner = t; FILE *o = fopen(OWNER, "r"); char b[48] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
             if (b[0] && strcmp(b, tok)) { L("---- superseded by a newer host (%s), exiting and leaving the hooks to it", b); if (g_f) fclose(g_f); return 0; } }
+        if (g_mlost && g_pid > 0) {   // the game freed our models (a session / loading change): models, grid objects and values again
+            g_mlost = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
+            g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_gobj = g_goff = g_gity = g_gbty = 0;
+            g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_armed = -1; g_inapp = g_held = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
+            sync_reset(); set_int(3, 0); card_update();
+        }
         if (t - tseen > (state == 2 ? 1.0 : 0.02)) {
             tseen = t; pid_t p = find_gta();
             if (p != g_pid) {
@@ -1142,6 +1301,7 @@ int main(void) {
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
                 g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
                 set_int(3, 0); card_update();   // values again for the new session
+                seen_reset(); pending_apply(p < 0 ? "the game closed" : "a new game");
                 if (p < 0) continue;
                 g_cr3 = proc_cr3(p); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }
                 guard_check();   // (the last session's dump, if it came after its last check: before we hook this one)
@@ -1149,6 +1309,8 @@ int main(void) {
             }
         }
         guard_tick(t);
+        { static double tpend; if (t - tpend > 1.0) { tpend = t;   // FruitBasket updated: its new build takes over once you leave it
+            if (!(g_focus == 1 && g_active >= 0 && !strcmp(A[g_active].slug, "fruitbasket"))) pending_apply("FruitBasket left"); } }
         if (g_pid < 0) continue;
         if (state == 0) {
             int r = install();

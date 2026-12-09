@@ -18,7 +18,7 @@ LLVM_CONFIG ?= $(shell command -v llvm-config 2>/dev/null)
 export LLVM_CONFIG
 
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
-CFLAGS  := -target x86_64-sie-ps5 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
+CFLAGS  := -target x86_64-sie-ps5 -Wl,--build-id=sha1 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
 APP_SRCS ?=
 APP_LIBS ?=
 LAYOUT_DEPS := $(wildcard $(SDK_DIR)/layout/phonekit/*.py)

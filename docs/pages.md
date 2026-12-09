@@ -97,3 +97,6 @@ Down from a selection the player made works.
 - A lone focusable between navigable groups is skipped: wrap it in its own `nav(None)` stack.
 - Focusable elements need names unique on the page (the build checks); the game finds focus targets by name.
 - `adjustable(ev)` on a row sends Left / Right to `app.c`, e.g. to page through a long list.
+  In a single-screen app, enable it only on its own pages (bind `BehaviorSet.Behaviors.adjust.Enabled` to `FPAGE()`).
+  A hidden row the selector left still took Left / Right on every other page, so pairs there couldn't move.
+- A multi-line label (`~n~`) whose height comes from its text needs `wrap=True`. Otherwise it keeps one line's height.

@@ -7,11 +7,18 @@ A repo is a folder served over HTTPS (e.g. a public GitHub repo: its source URL 
   Packages                         one stanza per app, a blank line between: Package (slug), Name, Version, Date,
                                    Description, Changes, Filename, Size, SHA256, Icon (if the app has one),
                                    Depends (packages installed first), Kind (payload: no phone app; else an app),
-                                   Start (payload: now = at install, boot = from the next boot / phoned run on)
-  apps/<slug>/<slug>_<version>.elf
-  apps/<slug>/icon.bc7             the app's icon for store lists: 128 x 128 BC7 in the game's texture layout (16384 bytes)
-Date is set when a version first enters the repo. Older versions' files are removed.
-mirrors.json: [{"slug", "name", "github": "owner/repo", "asset": "file.elf", "description", "start": "now" | "boot"}]:
+                                   Start (payload: now = at install, boot = loaded before the game: from the next
+                                   boot / phoned run on, game = with each game session), Stop (payload: clean = it stops
+                                   when uninstalled, its <dir>/stop; kill = ended by its Running name; else it runs until a restart),
+                                   Restart (an update: required = the user is told to close the game, recommended = the
+                                   page says so), Running (payload: how to tell it already runs, so it isn't sent twice -
+                                   "name <process>", "udp <port>" / "tcp <port>" (its single-instance port), "lock <pid file>",
+                                   ";" between). Kind host: phoned itself (repo/phoned.json), installed to apps/phoned
+  apps/<slug>/<slug>_<version>_<sha8>.elf
+  apps/<slug>/icon.bc7             the app's icon for FruitBasket's lists: 128 x 128 BC7 in the game's texture layout (16384 bytes)
+Date is set when a version first enters the repo. Older builds' files are removed, but for the one before (lists
+fetched before a push still name it).
+mirrors.json: [{"slug", "name", "github": "owner/repo", "asset": "file.elf", "description", "start": "now" | "boot" | "game", "stop"?: "clean" | "kill", "running"?}]:
 local.json (same list, git-ignored): {"slug", "name", "file": "~/path/x.elf", ...} - a payload built on this machine (version: its date).
 the release's tag (its last "-" part) is the version, its title the changes."""
 import datetime, glob, hashlib, json, os, re, shutil, sys, time, urllib.request
@@ -31,10 +38,13 @@ def fetch(url, accept=None):
 
 def put(repo, pk, slug, ver, b, fields):
     """b (an ELF) into the repo as <slug>_<ver>.elf; the package's stanza from fields."""
-    rel = 'apps/%s/%s_%s.elf' % (slug, slug, ver)
+    # the name carries part of its hash: a rebuild of the same version gets a new URL (raw.githubusercontent.com's cache
+    # served the old file under the old name for minutes: its SHA256 didn't match the new Packages)
+    rel = 'apps/%s/%s_%s_%s.elf' % (slug, slug, ver, hashlib.sha256(b).hexdigest()[:8])
     dst = os.path.join(repo, rel); os.makedirs(os.path.dirname(dst), exist_ok=True)
+    keep = os.path.join(repo, pk.get(slug, {}).get('Filename', '-'))   # the build before: lists fetched before this push still name it
     for old in glob.glob(os.path.join(repo, 'apps', slug, '*.elf')):
-        if old != dst: os.remove(old)
+        if old not in (dst, keep): os.remove(old)
     open(dst, 'wb').write(b)
     prev = pk.get(slug, {})
     date = prev['Date'] if prev.get('Version') == ver and prev.get('Date') else datetime.date.today().isoformat()
@@ -43,12 +53,14 @@ def put(repo, pk, slug, ver, b, fields):
 
 def local(repo, pk, m):   # {"slug", "name", "file": "~/path/x.elf", "description", "start", "version"?}: a payload built here
     f = os.path.expanduser(m['file']); b = open(f, 'rb').read(); assert b[:4] == b'\x7fELF', (f, 'not an ELF')
-    ver = m.get('version') or time.strftime('%Y%m%d.%H%M', time.localtime(os.path.getmtime(f)))
+    ver = m.get('version') or (open(m['version_file']).read().strip() if m.get('version_file') else time.strftime('%Y%m%d.%H%M', time.localtime(os.path.getmtime(f))))
     prev = pk.get(m['slug'], {})
-    if prev.get('SHA256') == hashlib.sha256(b).hexdigest() and prev.get('Version') == ver:
-        print('%-12s %-8s (unchanged)' % (m['slug'], pk[m['slug']]['Version'])); return
-    put(repo, pk, m['slug'], ver, b, {'Name': m['name'], 'Description': m.get('description', ''), 'Changes': m.get('changes', ''),
-                                      'Kind': 'payload', 'Start': m.get('start', 'now'), 'Homepage': m.get('homepage', '')})
+    fields = {'Name': m['name'], 'Description': m.get('description', ''), 'Changes': m.get('changes', ''),
+              'Kind': m.get('kind', 'payload'), 'Start': m.get('start', '' if m.get('kind') == 'host' else 'now'), 'Stop': m.get('stop', ''),
+              'Restart': m.get('restart', ''), 'Running': m.get('running', ''), 'Homepage': m.get('homepage', '')}
+    if prev.get('SHA256') == hashlib.sha256(b).hexdigest() and prev.get('Version') == ver:   # (its stanza still follows the json)
+        prev.update(fields); print('%-12s %-8s (unchanged)' % (m['slug'], prev['Version'])); return
+    put(repo, pk, m['slug'], ver, b, fields)
 
 def mirror(repo, pk, m):
     if 'file' in m: return local(repo, pk, m)
@@ -57,10 +69,11 @@ def mirror(repo, pk, m):
     a = [x for x in r['assets'] if x['name'] == m['asset']]
     assert a, '%s %s: no asset %s' % (m['github'], r['tag_name'], m['asset'])
     if pk.get(m['slug'], {}).get('Version') == ver and os.path.exists(os.path.join(repo, pk[m['slug']].get('Filename', '-'))):
+        pk[m['slug']].update({'Name': m['name'], 'Description': m.get('description', ''), 'Start': m.get('start', 'now'), 'Stop': m.get('stop', ''), 'Running': m.get('running', '')})
         print('%-12s %-8s (latest release, already here)' % (m['slug'], ver)); return
     b = fetch(a[0]['browser_download_url']); assert b[:4] == b'\x7fELF', 'not an ELF'
     put(repo, pk, m['slug'], ver, b, {'Name': m['name'], 'Description': m.get('description', ''), 'Changes': r.get('name') or r['tag_name'],
-                                      'Kind': 'payload', 'Start': m.get('start', 'now'), 'Homepage': 'https://github.com/%s' % m['github']})
+                                      'Kind': 'payload', 'Start': m.get('start', 'now'), 'Stop': m.get('stop', ''), 'Running': m.get('running', ''), 'Homepage': 'https://github.com/%s' % m['github']})
 
 def main():
     args = sys.argv[2:]; repo = sys.argv[1]; mirrors = []

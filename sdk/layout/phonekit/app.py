@@ -14,6 +14,7 @@ FB_VERSION = re.search(r'#define FB_VERSION\s+"([^"]+)"', open(os.path.join(os.p
 
 BACK_ENABLED = True   # Circle: per-page behaviors (page 0: exit; others: their parent)
 MAX_BINDINGS = 32
+TAKE_FLAG_ON_COLUMNS = True
 FOCUS_NONE = 63      # setFocus's index on the host's FPAGE_NONE (past the children: no focus to take)
 def _binding_limit(t, what='the screen', warn=False):
     """The game gathers a changed value's bindings into a 32-entry list on the stack without a bound check: a value
@@ -85,7 +86,8 @@ def base_screen():
             S('Screen', V('ID', 'phone_app_sandbox_main')))
     return 1, [scr]
 
-CREDITS_H = 64
+CREDITS_H = 64        # the credits strip (one line; each more line adds CREDIT_LINE_H)
+CREDIT_LINE_H = 46
 def text_w(t, size):
     """Width of t in game units at point size `size`, a little generous (the game's font, measured on its grid labels:
     ~0.56 em a lowercase letter, ~0.68 em a capital or digit, ~0.3 em a space or dot)."""
@@ -117,7 +119,7 @@ def credit_logo(kind):
 class App:
     def __init__(self, name, slug, glyph, card=False, card_art=None, card_controls=False, header_color='COLOR_THEME_ACCENT_PRIMARY',
                  background='COLOR_BACKGROUND_XDARK', icon=None, icon_corner=0.5, title=None, header_style=None, header_bg=None, header_text_color=None, header_items=None, footer_items=None, footer_height=0, about=None, about_label='About',
-                 version='0.1', requires=(), description='', changes='', credits=(), credits_color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', credits_bg=None, tab_hotkey=False, depends=(), bar_items=None, bar_height=0, parents=None, single=True):
+                 version='0.1', requires=(), description='', changes='', credits=(), credits_color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', credits_bg=None, tab_hotkey=False, depends=(), bar_items=None, bar_height=0, parents=None, single=True, no_credits=()):
         """name: shown under the grid entry and in the header (up to 47 bytes); slug: short id ([a-z0-9_], up to 23
         chars: payload name, /data/fruitbasket/apps/<slug>); glyph: the icon, one of framework.GLYPHS (texture names);
         card: show the home-screen card for this app (one app at a time has it: the first that asks). It shows the app's
@@ -129,7 +131,8 @@ class App:
         them missing (phone_require(i, 0)), the app shows a "Needs" screen listing them instead of its own;
         credits: a slim line pinned above the footer on every page: texts and (logo, text) pairs, logo one of
         picture.SHARED ('x', 'github'), e.g. ['Made by', ('x', '@me'), ('github', 'me')]; credits_color: its color;
-        credits_bg: a color behind it (None: the page's own); bar_items: a callable giving the current page's items
+        credits_bg: a color behind it (None: the page's own); no_credits: pages without it (e.g. a home page that shows
+        them itself; the space stays); bar_items: a callable giving the current page's items
         pinned above the credits (e.g. a status bar; [] on pages without it), bar_height: their height; parents: {page:
         the page Circle goes back to} for sub-pages (e.g. a details page -> its list; other pages go back to page 0, and
         page 0 leaves the app, as Android's back from a bottom-nav app); single: all pages in one screen, each a set
@@ -149,6 +152,10 @@ class App:
         self.footer_items, self.footer_height = footer_items, footer_height
         self.about, self.about_label, self._pages = about, about_label, {}
         self.credits, self.credits_color, self.credits_bg = list(credits), credits_color, credits_bg
+        # several lines: a list of lines, each a credits list (e.g. [['PS5-MVFG by', ('x', '@them')], ['FruitBasket by', ...]])
+        self.credit_lines = [list(c) for c in credits] if credits and isinstance(credits[0], list) else ([list(credits)] if credits else [])
+        self.credits_h = CREDITS_H + (len(self.credit_lines) - 1) * CREDIT_LINE_H if self.credit_lines else 0
+        self.no_credits = set(no_credits)
         self.tab_hotkey = tab_hotkey
         self.bar_items, self.bar_height = bar_items, bar_height
         self.parents, self.single = dict(parents or {}), single
@@ -177,17 +184,9 @@ class App:
 
     # ---- the SDK's About page and its header button ----
     def about_page(self):
-        a = self.about; W = 640; txt = ui.label
-        rows = [txt('TXT_AboutName', self.name, 'WIDGET_HEADER_TEXT', ui.LP(ha='HALIGN_CENTER', m=(0, 40, 0, 0)), color=self.header_color, size=64)]
-        if a.get('by'): rows.append(txt('TXT_AboutBy', a['by'], 'WIDGET_SUBHEADER_TEXT', ui.LP(ha='HALIGN_CENTER'), color='COLOR_TEXT_LIGHT_EMPHASIS_HIGH', size=40))
-        for i, l in enumerate(a.get('links', [])):   # (label, handle[, url]): with a url, Cross opens it in the browser
-            k, v = l[0], l[1]; lg = self.logo_image('IMG_LinkLogo', k, 40, 32, 'COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM')
-            rows.append(ui.panel('PAN_Link%d' % i, [ui.rect('RECT_LinkBg', color='COLOR_GRAY_XDARK', radius=24), self._focus_rect(None)] + ([lg] if lg else []) + [
-                txt('TXT_LinkKey', k, 'WIDGET_SUBHEADER_TEXT', ui.LP(ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(32 + (56 if lg else 0), 0, 0, 0)), color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', size=36),
-                txt('TXT_LinkValue', v, 'WIDGET_SUBHEADER_TEXT', ui.LP(ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, 32, 0)), color='COLOR_PURE_WHITE', size=36)],
-                ui.LP(W, 104, ha='HALIGN_CENTER', m=(0, 8 if i else 32, 0, 0)), [ui.focusable(), ui.selectable(ui.link(l[2]))] if len(l) > 2 else None))
-        if a.get('note'): rows.append(txt('TXT_AboutNote', a['note'], 'WIDGET_SUBHEADER_TEXT', ui.LP(ha='HALIGN_CENTER', m=(0, 32, 0, 0)), color='COLOR_TEXT_LIGHT_EMPHASIS_LOW', size=30))
-        return ui.stack('STACK_About', rows, ui.LP(), padding=12)
+        """The About page (App(about=...)): FruitBasket's look (phonekit.look.about)."""
+        from . import look
+        return look.about(self)
     def logo_image(self, name, label, size, x, color):
         """An image of the logo for a link's label (logo_kind) at the left (x), size units square; None if there's none."""
         kind = logo_kind(label); im = credit_logo(kind) if kind else None
@@ -208,25 +207,34 @@ class App:
                                      ui.label('TXT_Back', label, 'WIDGET_SUBHEADER_TEXT', ui.CENTER(), color=color or self.header_text_color, size=size)],
                         ui.LP(180, 80, ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(8, 0, 0, 0)), ui.page_link(0, self.current_page))
 
-    def credits_row(self, size=24, color=None, center=False):
+    def credits_row(self, size=24, color=None, center=False, line=0, top=None, col0=0):
         """The credits as one row (credits_strip's content; also for an app's own header): each label and logo at a
-        fixed width from its text (labels sized by content were cut to "..." in a horizontal stack)."""
+        fixed width from its text (labels sized by content were cut to "..." in a horizontal stack). line: which line
+        of several; top: its offset from the strip's top (several lines), else centred; col0: the first label's width (the
+        same on every line: the logos after it line up)."""
         c, items, x, H = color or self.credits_color, [], 0, int(size * 1.4)
-        for i, it in enumerate(self.credits):
+        sfx = '_%d' % line if line else ''
+        for i, it in enumerate(self.credit_lines[line] if self.credit_lines else []):
             logo, t = it if isinstance(it, tuple) else (None, it)
             x += 14 if i else 0
             if logo:
                 tex = self.picture(credit_logo(logo), 128, fit=True, tex=picture.SHARED[logo]); L = int(size * 1.1)
-                items.append(ui.image('IMG_Credit%d' % i, tex, ui.LP(L, L, ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(x, 0, 0, 0)), color=c)); x += L + 8
-            t = t.upper() if not center else t; w = int(text_w(t, size)) + 8
-            items.append(ui.label('TXT_Credit%d' % i, t, 'WIDGET_SUBHEADER_TEXT', ui.LP(w, ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(x, 0, 0, 0)), color=c, size=size)); x += w
-        return ui.panel('PAN_CreditsRow', items, ui.LP(x, H, ha='HALIGN_CENTER' if center else 'HALIGN_LEFT', va='VALIGN_CENTER', m=None if center else (40, 0, 0, 0)))
+                items.append(ui.image('IMG_Credit%d%s' % (i, sfx), tex, ui.LP(L, L, ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(x, 0, 0, 0)), color=c)); x += L + 8
+            t = t.upper() if not center else t; w = max(int(text_w(t, size)) + 8, col0 if i == 0 else 0)
+            items.append(ui.label('TXT_Credit%d%s' % (i, sfx), t, 'WIDGET_SUBHEADER_TEXT', ui.LP(w, ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(x, 0, 0, 0)), color=c, size=size)); x += w
+        lp = ui.LP(x, H, ha='HALIGN_LEFT', va='VALIGN_TOP', m=(40, top, 0, 0)) if top is not None else \
+             ui.LP(x, H, ha='HALIGN_CENTER' if center else 'HALIGN_LEFT', va='VALIGN_CENTER', m=None if center else (40, 0, 0, 0))
+        return ui.panel('PAN_CreditsRow' + sfx, items, lp)
     def credits_strip(self):
         """The credits: one slim line pinned above the footer (tab bar), e.g. MADE BY [X] @NICKS_WORKS  [GitHub] HADOBEDO.
         Each logo is a shared texture (picture.SHARED): every app paints the same image into it."""
         bottom = self.footer_height if self.footer_items else 0
-        return ui.panel('PAN_Credits', ([ui.rect('RECT_CreditsBg', color=self.credits_bg, lp=ui.FILL())] if self.credits_bg else []) + [self.credits_row()],
-                        ui.LP(h=CREDITS_H, va='VALIGN_BOTTOM', m=(0, 0, 0, bottom)))
+        n = len(self.credit_lines); y0 = (CREDITS_H - int(24 * 1.4)) // 2
+        first = lambda l: (l[0][1] if isinstance(l[0], tuple) else l[0]).upper() if l else ''
+        col0 = max(int(text_w(first(l), 24)) + 8 for l in self.credit_lines) if n > 1 else 0
+        rows = [self.credits_row()] if n == 1 else [self.credits_row(line=i, top=y0 + i * CREDIT_LINE_H, col0=col0) for i in range(n)]
+        return ui.panel('PAN_Credits', ([ui.rect('RECT_CreditsBg', color=self.credits_bg, lp=ui.FILL())] if self.credits_bg else []) + rows,
+                        ui.LP(h=self.credits_h, va='VALIGN_BOTTOM', m=(0, 0, 0, bottom)))
 
     def picture(self, src, size=128, corner=0.0, fit=False, tex=None, slot=None):
         """An image (file path or PIL image) the app's screens can show: returns the name of the game texture it is
@@ -239,8 +247,10 @@ class App:
             self.pic_slots[slot] = len(self.pictures); src = (slot, src)   # (never shared with an equal image)
         for p in self.pictures:            # the same image again (another page): the same texture
             if p[1:] == (src, corner, fit) and picture.POOL[p[0]][0] == size: return p[0]
-        used = {p[0] for p in self.pictures} | (set(picture.ICONS.values()) | set(picture.SHARED.values()) if tex is None else set())   # (icons, shared: their own)
-        tex = tex or next((t for t, (w, h, f) in picture.POOL.items() if w == size and t not in used), None)
+        others = {t for s, ts in picture.RESERVED.items() if s != self.slug for t in ts} - set(picture.RESERVED.get(self.slug, []))
+        used = {p[0] for p in self.pictures} | (set(picture.ICONS.values()) | set(picture.SHARED.values()) | others if tex is None else set())   # (icons, shared, other apps' reserved: theirs)
+        mine = [t for t in picture.RESERVED.get(self.slug, []) if t not in used]
+        tex = tex or next((t for t in mine + list(picture.POOL) if picture.POOL[t][0] == size and t not in used), None)
         assert tex, 'no free %d x %d texture in picture.POOL' % (size, size)
         self.pictures.append((tex, src, corner, fit)); return tex
 
@@ -300,11 +310,11 @@ class App:
         rows = kids(kid(kid(named(t, 'GRD_Content'), 'SpecializedLayoutParams'), 'rows'), 'Item')
         rows[0][3][0][3] = struct.pack('<d', 96.0); rows[1][3][0][3] = struct.pack('<d', 1184.0)   # slimmer header (fill weights)
         bar = self.bar_items() if self.bar_items else []
-        below = (self.footer_height if self.footer_items else 0) + (CREDITS_H if self.credits else 0) + (self.bar_height if bar else 0)
+        below = (self.footer_height if self.footer_items else 0) + self.credits_h + (self.bar_height if bar else 0)
         if below:                          # footer and credits: in the scroll viewer's grid row, bottom-aligned, over it
             sv = named(t, 'SV_Options'); dep = kid(sv, 'DependencyLayoutParams')
             kid(sv, 'LayoutParams')[3].insert(0, ui.AD('bottomMargin', float(below)))
-            extra = (self.footer_items() if self.footer_items else []) + ([self.credits_strip()] if self.credits else []) + bar
+            extra = (self.footer_items() if self.footer_items else []) + ([self.credits_strip()] if self.credits and page not in self.no_credits else []) + bar
             for it in extra:
                 it[3].insert(next(i for i, c in enumerate(it[3]) if c[0] == 'S' and c[1] == 'Name'), copy.deepcopy(dep))
                 kid(named(t, 'GRD_Content'), 'Children')[3].append(it)
@@ -376,8 +386,11 @@ class App:
             # went to the tab bar. Worse: on the page's scroll viewer, Down skipped rows and Home's link tiles; on the
             # screen's grid, by visible or by all buttons, the first row or Install wasn't selected)
             sf, sfb = ui.focus_on_enter(pages, j, FOCUS_NONE); bh = kid(kid(nv, 'BehaviorSet'), 'Behaviors')[3]
-            for n in bh:   # (not on one without NavData: adding NavData changes how Up / Down move through it)
-                if n[0] == 'S' and attr(n, 'type') == 'uiScreenNavigationBehavior' and kids(n, 'NavData'): ui.take_flag(n)
+            # the TAKE flag on it, also on a plain column (nav(None)): without it a page entered from another (About, then
+            # L1 / R1) left the selector on that page's hidden elements, and Cross went to them. (Adding NavData to a
+            # column once changed how Up / Down moved: TAKE_FLAG_ON_COLUMNS = False goes back to columns without it)
+            for n in bh:
+                if n[0] == 'S' and attr(n, 'type') == 'uiScreenNavigationBehavior' and (kids(n, 'NavData') or TAKE_FLAG_ON_COLUMNS): ui.take_flag(n)
             bh.append(sf); links(nv).extend(kids(kid(sfb, 'LinkRequests'), 'Item'))
             return True
         def per_page(c, ix):               # c: shown on pages ix only (a run lo..hi)
@@ -425,8 +438,16 @@ class App:
             if len(ix) < len(per): c2 = per_page(copy.deepcopy(c), ix); mid.append(c2); shown_on.append((c2, set(ix)))
         allp = set(range(len(per)))
         rest = [c for c in every if not any(c is u for u in under)]
+        # the header bar right over the pages' own backgrounds, under their titles and header buttons (with a background
+        # per page, page 0's first own element is its background, so the shared bar went with the rest and covered them)
+        def nm(c): return text(kid(c, 'Name')) if kids(c, 'Name') else ''
+        bar = [c for c in rest if nm(c) == 'RECT_Header']
+        if bar:
+            rest = [c for c in rest if not any(c is b for b in bar)]
+            bgs = [c for c in mid if nm(c).startswith('RECT_Background')]   # (one shown at a time: first, all of them)
+            mid = bgs + bar + [c for c in mid if not nm(c).startswith('RECT_Background')]
         kid(named(t, 'GRD_Content'), 'Children')[3] = under + mid + rest
-        shown_on[:0] = [(c, allp) for c in under]; shown_on.extend((c, allp) for c in rest)
+        shown_on[:0] = [(c, allp) for c in under]; shown_on.extend((c, allp) for c in rest + (bar if bar else []))
         def scr_links():
             bs = kids(scr, 'BindingSet')
             if not bs:

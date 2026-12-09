@@ -15,7 +15,7 @@ from phonekit import App, look
 from phonekit.look import pt
 from phonekit.ui import *
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-from author import ABOUT, CREDITS
+from author import ABOUT
 
 MAXROWS = 9                    # rows on a page, at most (MVFG's MD_MAX_ITEMS; app.c MAXROWS)
 PT, LINE = 38, 51              # list text: a line of game text is 51 units at 38 pt (docs/apps.md, Lists)
@@ -27,8 +27,12 @@ W = 864
 
 # The icon: our own sparkle (icon.png), or MVFG_ICON = another file.
 ICON = os.environ.get('MVFG_ICON') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'icon.png')
-app = App(name='ps5-mvfg (hadobedo)', slug='mvfg', glyph='APP_ICON_CAMERA_SMALL', icon=ICON, about=ABOUT, credits=CREDITS, version='0.1', changes='First release',
-          requires=[('ps5-mvfg', 'github.com/hadobedo/ps5-mvfg')], depends=['ps5_mvfg'],
+# credits: two lines, ps5-mvfg's author first (Sword_PDF), then FruitBasket's; no SDK link in this app
+CREDITS2 = [['PS5-MVFG by', ('x', '@Sword_PDF')], ['FruitBasket by', ('x', '@Nicks_Works'), ('github', 'hadobedo')]]
+# MVFG_MAIN=1 (apps/mvfg_main): the same app for ps5-mvfg's main builds (Sword_PDF's), with its own payload package
+MAIN = os.environ.get('MVFG_MAIN') == '1'
+app = App(name='ps5-mvfg' if MAIN else 'ps5-mvfg (fork)', slug='mvfg_main' if MAIN else 'mvfg', glyph='APP_ICON_CAMERA_SMALL', icon=ICON, about=dict(ABOUT, note=''), credits=CREDITS2, version='0.1', changes='First release',
+          requires=[('ps5-mvfg', 'github.com/mastersword64/ps5-mvfg' if MAIN else 'github.com/hadobedo/ps5-mvfg')], depends=['ps5_mvfg_main' if MAIN else 'ps5_mvfg'],
           description="ps5-mvfg's frame generation menu on the phone", **look.app_args(len(TABS)))
 look.use(app, {i: t for i, (t, _) in enumerate(TABS)}, TABS)
 
@@ -50,17 +54,17 @@ def rows():
                  color=look.LINK, size=PT, halign='RIGHT', binding=bind_text(TEXT(3)))
     return panel('PAN_List', [look.hair('RECT_Top'), col, names, vals], LP(W, ROW_H * MAXROWS, ha='HALIGN_CENTER'))
 
-def menu():
+def menu(main=False):
     """Every page: the live line and the banner, then the rows (the same on all four: app.c fills them per page)."""
-    live = label('TXT_Live', ' ', 'WIDGET_SUBHEADER_TEXT', LP(W - 2 * pt(15), ha='HALIGN_LEFT', m=(pt(15), pt(14), 0, 0)), color=look.GRAY, size=pt(12),
-                 binding=bind_text(TEXT(0)))
+    live = label('TXT_Live', ' ', 'WIDGET_SUBHEADER_TEXT', LP(W - 2 * pt(15), ha='HALIGN_LEFT', m=(pt(15), pt(14), 0, 0)), color=look.INK, size=pt(13),
+                 binding=bind_text(TEXT(0)), wrap=True, rich=True)   # (a line each: fps, CPU, GPU, fan, power, as the overlay)
     msg = label('TXT_Msg', ' ', 'WIDGET_SUBHEADER_TEXT', LP(W - 2 * pt(15), ha='HALIGN_LEFT', m=(pt(15), pt(4), 0, pt(10))), color=look.LINK, size=pt(12),
                 binding=bind_text(TEXT(1)))
-    return stack('STACK_Menu', [live, msg, rows()], LP(W), padding=0)
+    return stack('STACK_Menu', [live, msg, rows()], LP(W), padding=0)   # (no SDK link here: the credits name both projects)
 
 @app.screen
 def main_page():
-    return menu()
+    return menu(main=True)
 
 @app.page(1)
 def tuning():

@@ -45,13 +45,22 @@ POOL = {'radio_mudclub': (256, 256, 0x62),
         # app icons (picture.ICONS: one per app, so two apps' icons never take the same one): the radio wheel's other
         # mix stations beside The Vault, 256 x 256 BC7 (the host's texprobe); haitian is spare. Only 256 x 256 ones
         # can be icons (framework.GLYPHS)
-        'audio_mix_joh_01': (256, 256, 0x62), 'audio_mix_vyb_01': (256, 256, 0x62), 'audio_mix_haitian': (256, 256, 0x62)}
+        'audio_mix_joh_01': (256, 256, 0x62), 'audio_mix_vyb_01': (256, 256, 0x62), 'audio_mix_haitian': (256, 256, 0x62),
+        # the underglow toggle (custom cars with neons only)
+        'vehicle_underglow': (128, 128, 0x62), 'vehicle_underglow_off': (128, 128, 0x62)}
 # the icon textures of our apps: other pictures never take them
-ICONS = {'jfm': 'audio_mix_joh_01', 'mvfg': 'audio_mix_vyb_01'}
+ICONS = {'fruityfish': 'audio_mix_joh_01', 'mvfg': 'audio_mix_vyb_01', 'mvfg_main': 'audio_mix_haitian'}
 # shared textures: every app paints the same image into them (the credits' logos), so the host lets several apps hold
 # one (host.c SHARED_KEYS lists their keys); other pictures never take them
 SHARED = {'x': 'vehicle_searchlight', 'github': 'vehicle_suspension_off',
-          'instagram': 'vehicle_anchor', 'youtube': 'vehicle_anchor_off', 'kofi': 'vehicle_suspension'}
+          'instagram': 'vehicle_anchor', 'youtube': 'vehicle_anchor_off', 'kofi': 'vehicle_suspension',
+          'back': 'vehicle_searchlight_off'}   # (look's nav-bar chevron)
+# textures kept for one app (its tab icons): other apps' pictures never take them. The host refuses a texture another
+# app holds, so two apps on the same textures lost their pictures to whichever registered first
+# (mvfg_main: the same app for ps5-mvfg's main builds: the same tab icons; with both installed, the one that starts second
+# shows its tabs without icons)
+RESERVED = {'mvfg': ['vehicle_trailer', 'vehicle_trailer_off', 'vehicle_pick_up_bed', 'vehicle_pick_up_bed_off']}
+RESERVED['mvfg_main'] = RESERVED['mvfg']
 FMT_BC7 = 0x62
 
 def load_rgba(path, w, h, corner=0.0, fit=False):

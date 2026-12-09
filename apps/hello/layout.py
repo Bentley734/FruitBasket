@@ -26,7 +26,7 @@ def screen():
         look.cell('ROW_Reset', 'Reset', text_color=look.RED, ev='HELLO_RESET', sep=False)])
     goal = label('TXT_Goal', 'Ten taps - nice!', 'WIDGET_SUBHEADER_TEXT', LP(ha='HALIGN_CENTER', m=(0, pt(18), 0, 0)), color=look.LINK, size=pt(17),
                  binding=bind_alpha(INT(2), {0: 0, 1: 100}))
-    return stack('STACK_Hello', [hello, look.section('TXT_Status', 'Status'), status, bar, look.section('TXT_Actions', 'Actions'), actions, goal], LP(), padding=0)
+    return stack('STACK_Hello', [hello, look.section('TXT_Status', 'Status'), status, bar, look.section('TXT_Actions', 'Actions'), actions, goal, look.made_with()], LP(), padding=0)
 
 if __name__ == '__main__':
     app.main()
