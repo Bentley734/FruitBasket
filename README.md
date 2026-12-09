@@ -29,7 +29,7 @@ Get apps from Get Apps. Updates show up in Installed, even updates for FruitBask
 
 <p align="center">
   <img src="docs/readme/apps/mvfg.jpg" alt="ps5-mvfg (fork): the Frame Gen page" width="32%">
-  <img src="docs/readme/apps/fruityfish.jpg" alt="FruityFish: now playing" width="32%">
+  <a href="https://github.com/hadobedo/FruityFish"><img src="docs/readme/apps/fruityfish.jpg" alt="FruityFish: now playing" width="32%"></a>
   <img src="docs/readme/apps/hello.jpg" alt="Hello World" width="32%">
 </p>
 
