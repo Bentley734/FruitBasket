@@ -28,6 +28,12 @@ Get apps from Get Apps. Updates show up in Installed, even updates for FruitBask
 - **[FruityFish](https://github.com/hadobedo/FruityFish)**: your Jellyfin music on the car radio.
 - **Hello World**: SDK example, starting point for your own apps.
 
+<p align="center">
+  <img src="docs/readme/apps/mvfg.jpg" alt="ps5-mvfg (fork): the Frame Gen page" width="32%">
+  <img src="docs/readme/apps/fruityfish.jpg" alt="FruityFish: now playing" width="32%">
+  <img src="docs/readme/apps/hello.jpg" alt="Hello World" width="32%">
+</p>
+
 I'm hosting my FruitBasket apps here [FruitBasket-repo](https://github.com/hadobedo/FruitBasket-repo), **if you wanna add your own apps/menus to the repo PLEASE PR!!!.** To add other repos, put their URLs in
 `/data/fruitbasket/sources.txt`, one per line.
 
