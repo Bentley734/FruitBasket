@@ -24,7 +24,7 @@ send:
 
 release: all
 	mkdir -p release && cp sdk/build/phoned.elf release/FruitBasket.elf
-	for a in $(filter-out fruitbasket,$(APPS)); do $(MAKE) -C apps/$$a release && cp apps/$$a/build/install-*.elf release/; done   # (FruitBasket: in phoned)
+	for a in $(filter-out fruitbasket $(NOT_SERVED),$(APPS)); do $(MAKE) -C apps/$$a release && cp apps/$$a/build/install-*.elf release/; done   # (FruitBasket: in phoned)
 
 # FruityFish (GPL, github.com/hadobedo/FruityFish), checked out next to this repo: its phone app (FruityFish/phone,
 # built against this checkout) and its radio payload (make -C ../FruityFish)
@@ -33,7 +33,7 @@ RADIO = $(if $(wildcard ../FruityFish/fruityfish.elf),--mirrors repo/fruityfish.
 # apps not served yet (built, not in the repo): mvfg_main, ps5-mvfg for Sword_PDF's main builds - waits for a main release with
 # the code-caves fix (main builds crash next to FruitBasket without it). To serve it: drop it here, and point
 # repo/mvfg_main.json at that release (MVFG_MAIN = --mirrors repo/mvfg_main.json)
-NOT_SERVED := mvfg_main
+NOT_SERVED := mvfg_main   # not in the repo or the release
 MVFG_MAIN =
 repo: $(APPS)
 	@test -n "$(REPO)" || { echo "set REPO=<repo dir>"; exit 1; }
