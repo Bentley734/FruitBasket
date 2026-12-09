@@ -12,10 +12,9 @@ Download, update & remove apps & payloads from repos right from the in-game `cel
 
 ## How to use FruitBasket (to install apps)
 
-1. Jailbreak, with an ELF loader on port 9021.
-2. Send `FruitBasket.elf` (from [Releases](../../releases/latest)) once per boot, before launching the game. You'll get
-   "FruitBasket is ready".
-3. Launch GTA VI (01.002.001) and open the phone. FruitBasket is on the home screen.
+1. Jailbreak & send `FruitBasket.elf` (from [Releases](../../releases/latest)), once per boot, before launching the game. You should see "FruitBasket is ready" if all went well.
+3. Launch GTA VI (01.002.001) and open the phone. FruitBasket should be on the home screen.
+4. Not there? Close and reopen the phone a few times. Still missing? Grab `/data/fruitbasket/phoned/phoned.log` (FTP) and [open an issue](../../issues/new) with it.
 
 Get apps from Get Apps. Updates show up in Installed, even updates for FruitBasket itself.
 
