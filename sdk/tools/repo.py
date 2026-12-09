@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""repo.py <repo dir> [--mirrors mirrors.json] <app dir>...: add the apps' builds (build/app.json + build/<APP>.elf)
+to a FruitBasket repo, and each mirror's latest GitHub release (a payload: an ELF without a phone app).
+
+A repo is a folder served over HTTPS (e.g. a public GitHub repo: its source URL is the repo's page, github.com/<user>/<repo>):
+  Release                          Label: the source's name (Origin, Description)
+  Packages                         one stanza per app, a blank line between: Package (slug), Name, Version, Date,
+                                   Description, Changes, Filename, Size, SHA256, Icon (if the app has one),
+                                   Depends (packages installed first), Kind (payload: no phone app; else an app),
+                                   Start (payload: now = at install, boot = from the next boot / phoned run on)
+  apps/<slug>/<slug>_<version>.elf
+  apps/<slug>/icon.bc7             the app's icon for store lists: 128 x 128 BC7 in the game's texture layout (16384 bytes)
+Date is set when a version first enters the repo. Older versions' files are removed.
+mirrors.json: [{"slug", "name", "github": "owner/repo", "asset": "file.elf", "description", "start": "now" | "boot"}]:
+local.json (same list, git-ignored): {"slug", "name", "file": "~/path/x.elf", ...} - a payload built on this machine (version: its date).
+the release's tag (its last "-" part) is the version, its title the changes."""
+import datetime, glob, hashlib, json, os, re, shutil, sys, time, urllib.request
+
+def stanzas(text):
+    out = []
+    for block in re.split(r'\n\s*\n', text.strip()):
+        d = {}
+        for line in block.splitlines():
+            if ':' in line: k, v = line.split(':', 1); d[k.strip()] = v.strip()
+        if d.get('Package'): out.append(d)
+    return out
+
+def fetch(url, accept=None):
+    rq = urllib.request.Request(url, headers={'User-Agent': 'FruitBasket-repo', **({'Accept': accept} if accept else {})})
+    with urllib.request.urlopen(rq, timeout=60) as r: return r.read()
+
+def put(repo, pk, slug, ver, b, fields):
+    """b (an ELF) into the repo as <slug>_<ver>.elf; the package's stanza from fields."""
+    rel = 'apps/%s/%s_%s.elf' % (slug, slug, ver)
+    dst = os.path.join(repo, rel); os.makedirs(os.path.dirname(dst), exist_ok=True)
+    for old in glob.glob(os.path.join(repo, 'apps', slug, '*.elf')):
+        if old != dst: os.remove(old)
+    open(dst, 'wb').write(b)
+    prev = pk.get(slug, {})
+    date = prev['Date'] if prev.get('Version') == ver and prev.get('Date') else datetime.date.today().isoformat()
+    pk[slug] = dict({'Package': slug, 'Version': ver, 'Date': date}, **fields, Filename=rel, Size=str(len(b)), SHA256=hashlib.sha256(b).hexdigest())
+    print('%-12s %-8s %s %7d bytes' % (slug, ver, date, len(b)))
+
+def local(repo, pk, m):   # {"slug", "name", "file": "~/path/x.elf", "description", "start", "version"?}: a payload built here
+    f = os.path.expanduser(m['file']); b = open(f, 'rb').read(); assert b[:4] == b'\x7fELF', (f, 'not an ELF')
+    ver = m.get('version') or time.strftime('%Y%m%d.%H%M', time.localtime(os.path.getmtime(f)))
+    prev = pk.get(m['slug'], {})
+    if prev.get('SHA256') == hashlib.sha256(b).hexdigest() and prev.get('Version') == ver:
+        print('%-12s %-8s (unchanged)' % (m['slug'], pk[m['slug']]['Version'])); return
+    put(repo, pk, m['slug'], ver, b, {'Name': m['name'], 'Description': m.get('description', ''), 'Changes': m.get('changes', ''),
+                                      'Kind': 'payload', 'Start': m.get('start', 'now'), 'Homepage': m.get('homepage', '')})
+
+def mirror(repo, pk, m):
+    if 'file' in m: return local(repo, pk, m)
+    r = json.loads(fetch('https://api.github.com/repos/%s/releases/latest' % m['github'], 'application/vnd.github+json'))
+    ver = r['tag_name'].rsplit('-', 1)[-1]
+    a = [x for x in r['assets'] if x['name'] == m['asset']]
+    assert a, '%s %s: no asset %s' % (m['github'], r['tag_name'], m['asset'])
+    if pk.get(m['slug'], {}).get('Version') == ver and os.path.exists(os.path.join(repo, pk[m['slug']].get('Filename', '-'))):
+        print('%-12s %-8s (latest release, already here)' % (m['slug'], ver)); return
+    b = fetch(a[0]['browser_download_url']); assert b[:4] == b'\x7fELF', 'not an ELF'
+    put(repo, pk, m['slug'], ver, b, {'Name': m['name'], 'Description': m.get('description', ''), 'Changes': r.get('name') or r['tag_name'],
+                                      'Kind': 'payload', 'Start': m.get('start', 'now'), 'Homepage': 'https://github.com/%s' % m['github']})
+
+def main():
+    args = sys.argv[2:]; repo = sys.argv[1]; mirrors = []
+    while args[:1] == ['--mirrors']: mirrors += json.load(open(args[1])); args = args[2:]
+    apps = args
+    os.makedirs(repo, exist_ok=True)
+    pf = os.path.join(repo, 'Packages')
+    pk = {d['Package']: d for d in stanzas(open(pf).read())} if os.path.exists(pf) else {}
+    for a in apps:
+        j = json.load(open(os.path.join(a, 'build', 'app.json')))
+        elf = [e for e in glob.glob(os.path.join(a, 'build', '*.elf')) if not os.path.basename(e).startswith('install-')]
+        assert len(elf) == 1, (a, elf)
+        slug, ver = j['slug'], j['version']
+        icon, ib = 'apps/%s/icon.bc7' % slug, os.path.join(a, 'build', 'icon.bc7')
+        os.makedirs(os.path.join(repo, 'apps', slug), exist_ok=True)
+        if os.path.exists(ib): shutil.copyfile(ib, os.path.join(repo, icon))
+        else: icon = ''
+        put(repo, pk, slug, ver, open(elf[0], 'rb').read(), {'Name': j['name'], 'Description': j.get('description', ''), 'Changes': j.get('changes', ''),
+                                                             'Icon': icon, 'Depends': ', '.join(j.get('depends', []))})
+    for m in mirrors: mirror(repo, pk, m)
+    with open(pf, 'w') as f:
+        for d in sorted(pk.values(), key=lambda d: d['Package']):
+            f.write(''.join('%s: %s\n' % (k, v.replace('\n', ' ')) for k, v in d.items() if v) + '\n')
+    rf = os.path.join(repo, 'Release')
+    if not os.path.exists(rf):
+        open(rf, 'w').write('Origin: FruitBasket\nLabel: FruitBasket Repo\nDescription: Apps for the GTA VI phone\n')
+
+if __name__ == '__main__':
+    main()

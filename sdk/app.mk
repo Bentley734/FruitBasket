@@ -1,0 +1,50 @@
+# Shared build for a phone app. An app's Makefile sets APP (output name) and includes this file:
+#   APP := hello
+#   include ../../sdk/app.mk
+# Inputs: layout.py (screen, events, name, icon), app.c (+ APP_SRCS). Output: build/$(APP).elf (needs the host, phoned,
+# running on the console: sdk/Makefile); make release: build/install-$(APP).elf, which installs the app into
+# /data/fruitbasket/apps/<slug>/ and starts it. Needs: python3 (numpy, Pillow) and the PS5 payload SDK.
+SDK_DIR := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
+RT      := $(SDK_DIR)/runtime
+B       := build
+
+# PS5 payload SDK: $(PS5_PAYLOAD_SDK), else the first of these that exists
+PS5_PAYLOAD_SDK ?= $(firstword $(wildcard $(HOME)/.local/opt/ps5-payload-sdk /opt/ps5-payload-sdk))
+ifeq ($(PS5_PAYLOAD_SDK),)
+$(error PS5 payload SDK not found: set PS5_PAYLOAD_SDK (https://github.com/ps5-payload-dev/sdk))
+endif
+# the SDK runs the host's clang/lld through llvm-config; prefer the unversioned (main) LLVM, which has its lld
+LLVM_CONFIG ?= $(shell command -v llvm-config 2>/dev/null)
+export LLVM_CONFIG
+
+CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
+CFLAGS  := -target x86_64-sie-ps5 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
+APP_SRCS ?=
+APP_LIBS ?=
+LAYOUT_DEPS := $(wildcard $(SDK_DIR)/layout/phonekit/*.py)
+
+all: $(B)/$(APP).elf
+
+$(B)/$(APP).elf: app.c $(APP_SRCS) $(RT)/client.c $(RT)/phone.h $(RT)/proto.h $(B)/screen.h $(B)/app_gen.h $(B)/pictures.h
+	$(CC) $(CFLAGS) -o $@ $(RT)/client.c app.c $(APP_SRCS) $(APP_LIBS) -lSceSystemService -lSceUserService
+
+$(B)/screen.h $(B)/app_gen.h $(B)/pictures.h $(B)/app.json &: layout.py $(LAYOUT_DEPS) $(RT)/proto.h
+	python3 layout.py $(B)
+
+# installer: the app's payload + app.json in one payload
+release: $(B)/install-$(APP).elf
+$(B)/install_gen.h: $(B)/$(APP).elf $(B)/app.json
+	python3 $(SDK_DIR)/tools/embed.py $@ APP_ELF=$(B)/$(APP).elf APP_JSON=$(B)/app.json
+$(B)/install-$(APP).elf: $(RT)/install.c $(RT)/proto.h $(B)/app_gen.h $(B)/install_gen.h
+	$(CC) $(CFLAGS) -o $@ $(RT)/install.c -lSceNotification
+
+# send to the console's ELF loader: make send PS5=192.168.1.x
+PS5 ?=
+send: $(B)/$(APP).elf
+	@test -n "$(PS5)" || { echo "set PS5=<console ip>"; exit 1; }
+	python3 $(SDK_DIR)/tools/send.py $(PS5) $<
+
+clean:
+	rm -rf $(B)
+
+.PHONY: all release send clean

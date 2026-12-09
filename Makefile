@@ -1,0 +1,43 @@
+# make                               build phoned and every app
+# make send-host PS5=<console ip>    send phoned to the console's ELF loader (port 9021)
+# make send APP=<app> PS5=<ip>       send one app (apps/<app>)
+# make release                       release/: FruitBasket.elf (phoned, with the FruitBasket app) + install-<app>.elf for the other apps
+# make repo REPO=<dir>               add every app to a FruitBasket repo (a folder to publish)
+APPS := $(notdir $(patsubst %/,%,$(dir $(wildcard apps/*/Makefile))))
+PS5 ?=
+APP ?=
+
+all: host $(APPS)
+
+host:
+	$(MAKE) -C sdk
+
+$(APPS):
+	$(MAKE) -C apps/$@
+
+send-host:
+	$(MAKE) -C sdk send PS5=$(PS5)
+
+send:
+	@test -n "$(APP)" || { echo "set APP=<app>: $(APPS)"; exit 1; }
+	$(MAKE) -C apps/$(APP) send PS5=$(PS5)
+
+release: all
+	mkdir -p release && cp sdk/build/phoned.elf release/FruitBasket.elf
+	for a in $(filter-out fruitbasket,$(APPS)); do $(MAKE) -C apps/$$a release && cp apps/$$a/build/install-*.elf release/; done   # (FruitBasket: in phoned)
+
+# FruityFish (GPL, github.com/hadobedo/FruityFish), checked out next to this repo: its phone app (FruityFish/phone,
+# built against this checkout) and its radio payload (make -C ../FruityFish)
+FF_PHONE = $(wildcard ../FruityFish/phone)
+RADIO = $(if $(wildcard ../FruityFish/fruityfish.elf),--mirrors repo/fruityfish.json)
+repo: $(APPS)
+	@test -n "$(REPO)" || { echo "set REPO=<repo dir>"; exit 1; }
+	$(if $(FF_PHONE),$(MAKE) -C $(FF_PHONE) FRUITBASKET=$(CURDIR))
+	python3 sdk/tools/repo.py $(REPO) --mirrors repo/mirrors.json $(RADIO) $(if $(wildcard repo/local.json),--mirrors repo/local.json) $(addprefix apps/,$(APPS)) $(FF_PHONE)
+
+clean:
+	$(MAKE) -C sdk clean
+	for a in $(APPS); do $(MAKE) -C apps/$$a clean; done
+	rm -rf release
+
+.PHONY: all host $(APPS) send-host send release repo clean

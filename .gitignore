@@ -1,0 +1,14 @@
+# build outputs (made from the game's files on your machine: never commit)
+build/
+*.elf
+*.bin
+__pycache__/
+# game files and anything derived from them
+*.rbf
+*.zmt
+preview/
+# local artwork and scratch space
+icons/
+scratch/
+release/
+repo/local.json

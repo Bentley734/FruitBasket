@@ -1,0 +1,186 @@
+# Writing an app
+
+An app is a folder with three files:
+
+- `Makefile`: two lines
+- `layout.py`: the screens, in Python, run at build time
+- `app.c`: the logic, in C, running on the console
+
+Start from `apps/hello`:
+
+```sh
+cp -r apps/hello apps/myapp
+cd apps/myapp
+# Makefile:  APP := myapp
+# layout.py: App(name='My App', slug='myapp', glyph='audio_play')
+make && make send PS5=192.168.1.x    # run it once
+make release                         # build/install-myapp.elf: installs it, phoned starts it at every boot
+```
+
+The host (`phoned`) must already be running. Apps never need a game restart.
+
+An installed app lives in `/data/fruitbasket/apps/<slug>/`: `app.elf`, `app.json` (name, slug, version, requires),
+its log and its own files. `phoned` starts every installed app when it starts and restarts an app that dies (up to
+3 times). An app that stops itself (`stop` trigger) stays stopped. A file named `disabled` in the folder skips it.
+
+## layout.py
+
+```python
+from phonekit import App
+from phonekit.ui import *
+
+app = App(name='Hello World', slug='hello', glyph='APP_ICON_AI_ASSISTANT_SMALL')
+
+@app.screen
+def screen():
+    return stack('STACK_Hello', [
+        label('TXT_Hello', 'Hello, world!', 'WIDGET_HEADER_TEXT', LP(ha='HALIGN_CENTER'), size=72),
+        label('TXT_Uptime', ' ', binding=bind_text(TEXT(0))),
+        meter('METER_Taps', 640, 16, binding=bind_meter(INT(0), INT(1))),
+        stack('STACK_Buttons', [button('HELLO_TAP', 'Tap me', 320, 120), button('HELLO_RESET', 'Reset', 220, 120)],
+              horizontal=True, behaviors=[row_nav()]),
+    ])
+
+if __name__ == '__main__':
+    app.main()
+```
+
+### App(...)
+
+| argument | meaning |
+| --- | --- |
+| `name` | Header text and grid label. Up to 47 bytes. |
+| `slug` | Id, `[a-z0-9_]`, up to 23 chars. Also the app's folder on the console: `/data/fruitbasket/apps/<slug>/`. A second payload with the same slug replaces the first. |
+| `glyph` | Icon: a name from `phonekit.framework.GLYPHS`. |
+| `icon` | An image file to use as the icon instead. Falls back to `glyph` if the file is missing. |
+| `card`, `card_art`, `card_controls` | Put the app on the home-screen card, with optional art and prev / play-pause / next buttons. |
+| `header_color`, `background`, `header_bg`, `header_text_color` | Game color names. `background` and `header_bg` can be functions of the page number. |
+| `title`, `header_style`, `header_items` | Header text, text style, and extra elements over the header. |
+| `about` | A dict (`by`, `links`, `note`): adds an About page as page 7. |
+| `version` | Version string, default `'0.1'`. In `app.json` and the log. |
+| `credits` | lines shown small and centred at the end of every page, e.g. `['Created by @me on X']`; `credits_color` sets their color |
+| `requires` | `[(what, where)]`: things the app needs, e.g. `[('MVFG', 'github.com/Swordpdf/ps5-mvfg')]`. While `app.c` reports one missing, the app shows a "Needs" screen listing them. |
+
+### Elements
+
+Sizes are layout units. The screen is about 864 × 1536.
+
+| function | what |
+| --- | --- |
+| `label(name, raw, style, lp, color=, size=, binding=, halign=)` | text |
+| `image(name, texture, lp, color=, flip=, binding=)` | a game texture, or one of your pictures |
+| `rect(name, color=, radius=, lp=)` | a filled rectangle |
+| `panel(name, children, lp)` | children stacked on top of each other |
+| `stack(name, children, lp, horizontal=, padding=, behaviors=)` | children in a column or row |
+| `meter(name, w, h, color=, track=)` | a progress bar |
+| `button(EVENT, text, w, h, bg=, fg=, size=)` | Cross sends `EV_<EVENT>` to `app_event` |
+| `switch(name, on)` | an on/off pill |
+| `LP(w, h, ha=, va=, m=(l, t, r, b))`, `CENTER(w, h)`, `FILL()` | layout parameters |
+
+Behaviors: `row_nav(restore=)` moves Left / Right through a row. `nav(None)` makes a column the D-pad steps through.
+`adjustable(ev)` sends Left / Right as events. `marquee()` scrolls long text.
+
+Each element needs a name, unique among its siblings. Focusable elements need names that are unique on the page; the
+build stops otherwise.
+
+Long text: `label(..., wrap=True)` word-wraps at the label's width, `ellipsis=True` ends a too-long line in "…", `fit=True` shrinks the text until it fits. A left-, right- or centre-aligned label with any of these is stretched to its parent's width and aligns its text instead.
+
+### FruitBasket's look
+
+`phonekit.look` gives any app FruitBasket's look: a nav bar with the page title (and About), grouped table cells, and
+a tab bar with drawn icons. `apps/hello` (one page) and `apps/mvfg` (tabs) use it.
+
+```python
+from phonekit import App, look
+app = App(..., **look.app_args(tabs=len(TABS)))
+look.use(app, {0: 'Home', 1: 'Settings'}, [('Home', 'home'), ('Settings', 'sliders')])
+look.group('Main', [look.cell('ROW_A', 'Name', value_binding=bind_text(TEXT(0)), ev='MY_EV'), ...])
+```
+
+Icons: `home`, `apps`, `sparkle`, `sliders`, `patch`, `expand`, `info`, `back`.
+
+### Live values
+
+Each app has 3 ints and 6 texts. Bind them in the layout with `INT(i)` and `TEXT(i)`. Set them from C. Text 3 is
+the card's, ints are shared by every binding on the screen (32 at most each).
+
+| binding | effect |
+| --- | --- |
+| `bind_text(TEXT(i))` | a label shows text i |
+| `bind('RawText', INT(i), time=True)` | a label shows int i (milliseconds) as m:ss |
+| `bind_meter(INT(a), INT(b))` | a meter shows a of b |
+| `bind_alpha(INT(i), {0: 0, 1: 100}, default=0)` | opacity by value: show/hide, or swap two icons |
+| `bind_if('Visible', INT(i), 1, op='NOT_EQUAL')` | any bool property from a comparison |
+
+Rich labels (`rich=True`) take the game's codes: `~n~` new line, `~COLOR_PHONE_OS_BLUE~...~s~` a color.
+
+A text holds up to 511 bytes, and `~n~` breaks the line, so a list is one multi-line label over a column of focusable
+rows. A line of text is 51 units tall at 38 pt. Make each row a whole number of lines tall, or the text drifts off
+the rows. See FruityFish's `phone/layout.py` ([FruityFish](https://github.com/hadobedo/FruityFish)).
+
+### Pages
+
+Page 0 is `@app.screen`. Add up to 7 more with `@app.page(n)`. All pages are built into one screen and switched by a
+value write (no load, no flash). `page_link(n)` opens page n, `parents={page: parent}` sets where Circle goes,
+`tab_hotkey=<tabs>` makes L1 / R1 switch tabs. A screen may bind any one value at most 32 times; the build checks.
+See [Pages, tabs and selection](pages.md). `apps/fruitbasket` has a full example: a tab bar, grouped cells, paged
+lists filled by `app.c`, a details page.
+
+### Pictures
+
+`tex = app.picture('file.png', 128)` returns a texture name for `image()`. The phone draws only game textures, so the
+host paints your image over a borrowed one while the app runs (`phonekit.picture.POOL`). Up to 24 per app. Keep image
+files out of the repo unless you own them.
+
+### Events
+
+`button('HELLO_TAP', ...)` gives `EV_HELLO_TAP` in `build/app_gen.h`. Event names are global in the game, so prefix
+them with your app's name. Up to 32 per app.
+
+## app.c
+
+```c
+#include "phone.h"
+#include "app_gen.h"
+
+void app_init(void) { phone_text(1, "Tapped 0 times"); }
+void app_tick(double now) { }
+void app_event(int ev) { if (ev == EV_HELLO_TAP) { } }
+```
+
+`app_init` runs once at start, `app_tick` about 10 times a second, `app_event` on each button press.
+
+| call | what |
+| --- | --- |
+| `phone_int(i, v)`, `phone_text(i, s)` | set a live value, any time |
+| `phone_live()` | 1 while the app is on the phone |
+| `phone_focused()` | 1 while its grid icon has focus |
+| `phone_card_hotkey(on)` | Triangle on the home screen opens the card app |
+| `phone_card_show(on)` | show (1, default) or hide (0) the card app's card on the home screen |
+| `phone_log(fmt, ...)` | write to `/data/fruitbasket/apps/<slug>/<slug>.log` |
+| `phone_trigger(name)` | 1 once if the file `<dir>/<name>` exists, which is then deleted |
+| `phone_require(i, met)` | requirement `i` of `requires` is there or not. Missing for 3 s: the Needs screen replaces the app's screens. Never reported: met |
+| `phone_variant(v)` | with `@app.variant` in layout.py: 1 registers the variant screens (e.g. a light theme), 0 the defaults. Applied once the app has been left for 2 s |
+| `phone_needs()` | 1 while the Needs screen is up |
+
+Extra events: `PHONE_EV_PAGE(n)` when page n comes on screen, `PHONE_EV_CARD_PREV` / `_PLAYPAUSE` / `_NEXT` from the
+card, and `ev | PHONE_EV_LEFT` for Left on an adjustable row.
+
+The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
+
+## Debugging
+
+- Preview a screen on your PC: `python3 sdk/tools/render.py apps/<app>` (add `--debug` to outline every element)
+- Host log: `/data/fruitbasket/phoned/phoned.log`. App log: `/data/fruitbasket/apps/<slug>/<slug>.log`
+- Stop an app: create the file `/data/fruitbasket/apps/<slug>/stop`. Stop the host: `/data/fruitbasket/phoned/stop`
+- Name the UI files the game loaded: `python3 sdk/tools/loadid.py phoned.log`
+
+## Limits
+
+- 8 apps at a time
+- 3 ints and 6 texts per app (text 3 belongs to the card app only)
+- 32 bindings per value in a screen (the game overflows past that)
+- one home-screen card
+- pictures replace borrowed game textures: 21 available
+- no text input, notifications or sounds yet
+- icons reach the home grid 20–30 frames after the game's own (the grid is patched from the script thread)

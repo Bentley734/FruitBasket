@@ -1,0 +1,147 @@
+# Internals
+
+```
+ apps (client.c + app.c)            host (phoned, host.c)            game
+ ───────────────────────            ─────────────────────            ──────────────────────────────────
+ register + screen file      ──►    app table, screens,   ── caves ─► LOAD 0x209de30  UI file loaded
+ ints / texts, ping 1 s             values, grid                     EV   0x33ae110  script event
+ ◄── button events                                                   WK   0x25ca33c  binding walker
+     UDP 127.0.0.1:9120 (proto.h)                                    NT   0x71604f0  script thread
+```
+
+The host writes small code caves into free space in the game's code and hooks four sites. It talks to the caves through
+a control block (CTL) in free memory. Apps talk to the host over UDP.
+
+## Console files
+
+```
+/data/fruitbasket/
+  phoned/         phoned.log, owner (newest host wins), triggers: stop, killgame
+  apps/<slug>/    app.elf, app.json, <slug>.log, install.log, owner (newest run wins), triggers: stop
+                  disabled: phoned doesn't start it
+```
+
+phoned has the FruitBasket app built in (`sdk/build/store.h`): at start it writes it to `apps/fruitbasket/` when it is
+missing, older than the built-in copy, or damaged (`app.elf` doesn't match the `sha256` in its `app.json`, or, at the
+same version, the built-in copy). A newer version from a repo is kept.
+
+Autostart: 3 s after start, then every 2 s, phoned sends each `apps/*/app.elf` that isn't registered to the ELF
+loader on 127.0.0.1:9021. At most 3 launches per app, 20 s apart; the count resets after the app has run for 60 s. An
+app that sent BYE (stopped itself) is not restarted.
+
+Installer (`sdk/runtime/install.c`, `make release`, every app but FruitBasket): embeds `app.elf` and `app.json`, writes each to a temporary file
+in the app's folder and renames it into place, then sends `app.elf` to the loader and shows a system toast. The old
+run of the app sees a new `owner` token and exits.
+
+Requirements: the client registers the "Needs" screen (one page, built from `requires`) in place of the app's pages
+when `phone_require()` reports one missing for 3 s, under a new token; the host drops the old registration.
+
+## UI files
+
+The phone's screens are game UI files. The host replaces four of them as the game loads them:
+
+- `phone_launcher`: adds a flow state for the app screen
+- `homescreen_main`: app name label, Cross / Triangle hotkeys, the card
+- `app_tile`: the grid icon, chosen by app id
+- `app_sandbox_main`: the game's unused dev-app screen, which becomes the app's screen
+
+Each app's `app_sandbox_main` is built entirely by the SDK (`App.build`) and sent by the app when it registers.
+
+For the first three, the host carries an edit program per file (`phonekit/edits.py`, built from `framework.py`):
+steps like "find the element named `GRD_AppName`, copy it, rename the copy, add it to the grid". The LOAD cave finds
+each file by a name only that file holds (`framework.NEEDLES`), hands the original to the host and waits. The host
+runs the program on it (`runtime/edit.c`) and answers with the edited file. If a step doesn't find what it expects,
+the host logs why and the game keeps its own file. If the host doesn't answer within about 2 s, the cave gives up the
+same way.
+
+App screens and pages are found the same way, by their screen's element name, and replaced whole.
+
+The build asserts that no game-loaded node reaches an app screen. `make check` (with `GTA6_UI_DIR`) runs each program
+on the real file, checks every needle is unique, and audits the programs' fragments for game bytes.
+
+## Models
+
+The NT cave allocates five objects of the home screen's hint-widget class and registers them as binding roots:
+`PhoneApp` and `PhoneAppUI` (the active app's values), `PhoneCard` and `PhoneCardUI` (the card app's values) and
+`PhoneNav` (int 8 the page, int 9 the focus page, texts 4 and 5). The host writes values with the game's own RawText
+builder, a GC write barrier and a field-changed notice, which makes the bindings refresh.
+
+The notice goes through the game's dispatcher (`0x2603f00`, keyed `{joaat("cellphone"), id}`), which gathers a
+value's listeners into a 32-entry array on the stack with no bound check: more than 32 bindings to one value crashed
+the game ~5 s after it changed (core dump: capacity 32, count 37).
+
+Page values (single-screen apps): `vpage_set` writes int 8, then 50 ms later int 9 twice (127, then the page): see
+[pages.md](pages.md). The page value is written again whenever an app's screen comes up: it is shared by all apps.
+
+## Grid
+
+For each app, the NT cave allocates a grid item `{_cellphoneAppId, enabled}`. The G cave appends it to the home
+screen's app list every time the phone opens. App ids are `0x1000 + glyph * 0x40 + slot`; `app_tile` picks the
+icon from that range. The game doesn't name or launch these entries itself, so `homescreen_main` adds a name label and a
+second Cross hotkey, enabled only while one of ours has focus.
+
+## Events
+
+A button posts a CELLPHONE script event with its name's hash. The EV cave copies script events to a ring. The host
+sends each one to the active app.
+
+## Game build check
+
+At install, the host reads the title's content version from its `param.json` and a CRC-32C of 64 code bytes after
+each hook site (`SITES` in `host.c`). On a mismatch it logs one line and installs nothing.
+
+## CTL map
+
+The control block is at `0xE7C2000` (free bss), shared by the host and the caves.
+
+| offset | what |
+| --- | --- |
+| `0x000–0x020` | load cave: READY, CALLS, BUF, ALLOC, CLAIM, NTAB, WAITS |
+| `0x040–0x140` | file table, 4 × 0x40 (layout in `load.asm`): needle, file, edit state, the original |
+| `0x140–0x340` | 4 × 0x80 text buffers |
+| `0x340–0x3c8` | grid handles, count, arrays grown |
+| `0x3d0–0x3f0` | card model handles |
+| `0x500–0x540` | text requests, walker hits, ring index |
+| `0x540–0x650` | load log ring (diagnostics) |
+| `0x700–0x764` | grid state, model owner |
+| `0x800–0xc40` | event ring |
+| `0xc40–0xe40` | walker ring |
+| `0xf00–0x1080` | notices, model requests |
+
+Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
+WK `0x936b200`. The host only writes a cave whose area is free or already holds our code.
+
+## After a game update
+
+The host refuses to run on another version. The UI edits go by element names, so they often carry over. To port
+it, recheck:
+
+- the hook sites, cave areas, CTL and the game functions the caves call (`runtime/*.asm`, `host.c`)
+- `GAME_VERSION` and the `SITES` CRCs in `host.c`
+- `make check GTA6_UI_DIR=<folder>`: it names any element the edits no longer find. The folder is the phone UI
+  archive extracted from your own copy with [vicerpf](https://github.com/0x000NULL/vicerpf):
+  `vicerpf extract data.rpf -o ui -r` (without a vicerpf name list), then `ui/data.rpf/7586dd004de05e68.rpf`
+
+## Rules learned the hard way
+
+- Never write into a swapped UI file at runtime. Everything live goes through the models.
+- Focusable elements need distinct names. The game finds focus targets by name.
+- A page must replace the screen, not open beneath it, or the old screen keeps the input.
+- A scene state needs a loader above it that lists its file, or the link stalls.
+- Don't insert containers before the game's own in the home grid: its scripts index them.
+- Game app ids are hashes compared as int32. Bound the tile's id compares on both sides.
+- A selectable behavior on a grid tile takes Cross from the whole home screen.
+- Don't add navigable containers next to the app grid. Focus gets trapped.
+- Never reference borrowed 128 × 128 textures from the home-screen tile: the game crashes.
+- A horizontal stack of auto-width labels doesn't render.
+- Model names are binding roots for the whole session. The host keeps and re-adopts them when it restarts.
+- No more than 32 bindings to one value in a screen.
+- Hide with `Visible`, not alpha: an element at alpha 0 keeps the focus and the input.
+- A disabled navigable keeps the focus.
+- `setFocus` acts on a change of its index, and only takes the focus if its navigable has it or nothing has.
+- Changing `nt.asm` needs phoned stopped first (`phoned/stop`): a running copy won't replace another notify cave.
+- Reboot after a game crash before sending payloads: one left over from the crashed game attached to the next.
+  phoned enforces it: when a game it hooked leaves a dump (`/user/devlog/system/sce_coredumps.0/PPSA38500_<epoch>`,
+  there from the crash until ~3 s after the process ends, so polled while the game runs), it hooks nothing and starts
+  no game payloads until the console reboots
+  (`phoned/crashed` holds the boot time; create `phoned/unguard` to lift it).

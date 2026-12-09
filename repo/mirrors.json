@@ -1,0 +1,4 @@
+[
+ {"slug": "ps5_mvfg", "name": "ps5-mvfg (hadobedo) payload", "github": "hadobedo/ps5-mvfg", "asset": "ps5-fg-auto.elf",
+  "description": "Frame generation for GTA VI (MVFG). Starts with phoned, before the game", "start": "boot"}
+]
