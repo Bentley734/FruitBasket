@@ -4,9 +4,11 @@
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nicksworks)
 
-**A package manager for your iFruit in GTA VI** (requires jailbroken PS5). 
-Think Cydia, but on your phone in game (quite literally)
-Download, update & remove apps & payloads from repos right from the in-game `cellphone`.
+**A package manager for your iFruit in GTA VI**
+
+Download, update & remove apps & payloads from repos right from the in-game `cellphone`. Requires a jailbroken PS5. 
+
+(Think Cydia, but on your in-game phone)
 
 ## How to use FruitBasket (to install apps)
 
@@ -29,7 +31,7 @@ Get apps from Get Apps. Updates show up in Installed, even updates for FruitBask
 I'm hosting my FruitBasket apps here [FruitBasket-repo](https://github.com/hadobedo/FruitBasket-repo), **if you wanna add your own apps/menus to the repo PLEASE PR!!!.** To add other repos, put their URLs in
 `/data/fruitbasket/sources.txt`, one per line.
 
-## Make your own
+## How to make apps with the FruitBasket SDK
 
 Needs the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), `python3` (numpy, Pillow) and `nasm`.
 
