@@ -4,17 +4,18 @@
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nicksworks)
 
-**A package manager for the iFruit phone in GTA VI** (jailbroken PS5). Think Cydia, but on your phone in game :P
-Get apps and payloads from repos, then install, update and remove them right from the phone.
+**A package manager for your iFruit in GTA VI** (requires jailbroken PS5). 
+Think Cydia, but on your phone in game (quite literally)
+Download, update & remove apps & payloads from repos right from the in-game `cellphone`.
 
-## How to use
+## How to use FruitBasket (to install apps)
 
 1. Jailbreak, with an ELF loader on port 9021.
 2. Send `FruitBasket.elf` (from [Releases](../../releases/latest)) once per boot, before launching the game. You'll get
    "FruitBasket is ready".
 3. Launch GTA VI (01.002.001) and open the phone. FruitBasket is on the home screen.
 
-Get apps from Get Apps. Updates show up in Installed, FruitBasket's own included.
+Get apps from Get Apps. Updates show up in Installed, even updates for FruitBasket itself.
 
 ## Apps
 
@@ -23,9 +24,9 @@ Get apps from Get Apps. Updates show up in Installed, FruitBasket's own included
   other mods like ViceTuner, VI-Patch and GTA6-FM. Should be merged into
   [Sword's main](https://github.com/mastersword64/ps5-mvfg) soon; this app will switch to that then.
 - **[FruityFish](https://github.com/hadobedo/FruityFish)**: your Jellyfin music on the car radio.
-- **Hello World**: the smallest app, a starting point for your own.
+- **Hello World**: SDK example, starting point for your own apps.
 
-They come from [FruitBasket-repo](https://github.com/hadobedo/FruitBasket-repo). To add other repos, put their URLs in
+I'm hosting my FruitBasket apps here [FruitBasket-repo](https://github.com/hadobedo/FruitBasket-repo), **if you wanna add your own apps/menus to the repo PLEASE PR!!!.** To add other repos, put their URLs in
 `/data/fruitbasket/sources.txt`, one per line.
 
 ## Make your own
