@@ -1,4 +1,4 @@
-"""The README banner (docs/readme/banner.jpg): python3 build_banner.py [--home H] [--installed I] [--scene S]
+"""The README banner (docs/readme/banner.jpg): python3 build_banner.py [--home H] [--apps A] [--scene S]
 Sources: in-game screenshots (any 16:9 size; these are 1920x1080 copies of the PS5's 4K PNGs, phone held in hand) and
 the app icon. Text: the lines below (e.g. a new platform: PLATFORMS). Fonts: Barlow (SIL OFL 1.1, OFL.txt)."""
 from pathlib import Path
@@ -11,10 +11,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 ap = argparse.ArgumentParser()
 ap.add_argument("--home", default=HERE / "home.jpg")            # the store's Home page
-ap.add_argument("--installed", default=HERE / "installed.jpg")  # its Installed list
+ap.add_argument("--apps", default=HERE / "apps.jpg")            # its Apps list
 ap.add_argument("--scene", default=HERE / "scene.jpg")          # the background (blurred, toned)
 args = ap.parse_args()
-HOME, INSTALLED, SCENE = args.home, args.installed, args.scene
+HOME, APPS, SCENE = args.home, args.apps, args.scene
 OUTPUT = HERE.parent / "banner.jpg"
 TITLE, SUBTITLE = "FruitBasket", "+ FruitBasket SDK"
 TAGLINE = ["An app store for", "GTA VI\u2019s iFruit phone."]
@@ -72,9 +72,9 @@ def label(draw, xy, text, size, color, weight="Regular"):
 
 
 banner = background()
-home = handset(HOME, [(398, 66), (336, 458), (527, 482), (586, 72)])
-installed = handset(INSTALLED, [(394, 69), (332, 461), (523, 485), (582, 75)])
-place_handset(banner, installed, 270, -4, (1332, 431))
+home = handset(HOME, [(537, 133), (536, 442), (697, 444), (692, 132)])
+apps = handset(APPS, [(536, 137), (532, 447), (696, 449), (688, 136)])
+place_handset(banner, apps, 270, -4, (1332, 431))
 place_handset(banner, home, 286, 2, (1002, 380))
 
 icon = Image.open(ROOT / "apps/fruitbasket/icon.png").convert("RGBA").resize((94, 94), LANCZOS)

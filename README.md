@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/banner.jpg" alt="FruitBasket + FruitBasket SDK: the Home and Installed pages on the iFruit phone in GTA VI" width="100%">
+  <img src="docs/readme/banner.jpg" alt="FruitBasket + FruitBasket SDK: the Home and Apps pages on the iFruit phone in GTA VI" width="100%">
 </p>
 
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nicksworks)
