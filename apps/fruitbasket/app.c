@@ -130,6 +130,11 @@ static int parse_packages(char *text, int src, struct pkg *out, int max) {
 
 // ---- files ----
 static char *slurp(const char *path, size_t max) { return fb_slurp(path, max, NULL); }
+static int host_hot(void) {   // the running phoned updates while the game runs (phoned/version: "<version> hot", host.c)
+    char run[24] = "", w[8] = ""; char *v = slurp(FB_ROOT "/phoned/version", 64);
+    if (v) { sscanf(v, "%23s %7s", run, w); free(v); }
+    return !strcmp(w, "hot");
+}
 #define put fb_put
 static void json_put(FILE *f, const char *key, const char *v, int last) {
     fprintf(f, " \"%s\": \"", key); for (; *v; v++) { if (*v == '"' || *v == '\\') fputc('\\', f); if ((unsigned char)*v >= ' ') fputc(*v, f); }
@@ -222,7 +227,7 @@ static int install_one(const struct pkg *p) {   // 0: installed
       snprintf(jp, sizeof jp, "%s/icon.bc7", dir); if (ib && il == ICON_SIZE) put(jp, ib, il); free(ib); }
     phone_log("installed %s %s (%zu bytes, sha256 %s)", p->slug, p->version, len, h);
     if (!strcmp(p->kind, "host")) {   // phoned itself: the running one hands over to it once the game isn't running (host.c host_tick)
-        status("%s %s installed \xc2\xb7 %s", p->name, p->version, !strcmp(p->restart, "required") ? "close the game to finish" : "it takes over when the game closes");
+        status("%s %s installed \xc2\xb7 %s", p->name, p->version, !strcmp(p->restart, "required") ? "close the game to finish" : host_hot() ? "it takes over now" : "it takes over when the game closes");
         return 0;
     }
     if (!strcmp(p->kind, "payload")) {   // phoned starts it once a boot (<dir>/booted); "boot": not mid-game, from the next boot on
@@ -652,7 +657,7 @@ static void render_details(void) {
             else copy(l2, sizeof l2, start_text(dp ? dp->start : ""));
             char upd[64]; snprintf(upd, sizeof upd, "~COLOR_PHONE_OS_BLUE~Update to %s%s~s~", VP(dp ? dp->version : ""));   // (the Update button above installs it)
             const char *l3 = up ? upd : !di ? "~COLOR_PHONE_OS_BLUE~Not installed \xc2\xb7 Cross installs it~s~"
-                           : host ? (stale(s) ? "~COLOR_PHONE_OS_BLUE~Updated \xc2\xb7 close the game to finish~s~" : "Updates when the game is closed") : stop_text(dp ? dp->stop : "");
+                           : host ? (stale(s) ? "~COLOR_PHONE_OS_BLUE~Updated \xc2\xb7 close the game to finish~s~" : host_hot() ? "Updates while you play" : "Updates when the game is closed") : stop_text(dp ? dp->stop : "");
             snprintf(sub, sizeof sub, "%s~n~%s~n~%s", fp, l2, l3);
         }
     }

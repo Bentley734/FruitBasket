@@ -150,7 +150,8 @@ files out of the repo unless you own them.
 Apps running together can't hold the same texture: the host refuses it to the app that registers second, which then
 shows the other app's images. Every app picks from the same pool in the same order, so give an app with its own
 pictures a reserved set (`picture.RESERVED`). Images every app draws the same (link logos, look's back chevron) use
-`picture.SHARED`.
+`picture.SHARED`. Build every app against the same SDK: an older copy's logo pixels differ, and only one app paints a
+shared texture.
 
 ### Events
 

@@ -171,11 +171,16 @@ it, recheck:
 - A selectable behavior on a grid tile takes Cross from the whole home screen.
 - Don't add navigable containers next to the app grid. Focus gets trapped.
 - Never reference borrowed 128 × 128 textures from the home-screen tile: the game crashes.
+- A picture is painted once per texture memory. The host repaints it (at most every 5 s, at most 6 times at one
+  address) only when its pixels change under the same texture: either the game re-uploaded it, or that memory now
+  belongs to something else. A shared texture (`picture.SHARED`) is painted by one app, the lowest app slot holding it;
+  two apps whose copies differed (an app built against an older SDK) repainted it in turn ~4 times a second for hours.
+  The texture's original pixels are kept once, never another app's copy.
 - A horizontal stack of auto-width labels doesn't render.
 - Model names are binding roots for the whole session. The host keeps and re-adopts them when it restarts.
 - The game can free the models mid-session (a loading or session change). The host then rebuilds the models and grid objects.
 - No more than 32 bindings to one value in a screen.
-- The game keeps the first screen of a name it showed in a session: a different build of it later made the game exit (0x8b, no dump). The host keeps showing that build (its latest variant) until the game restarts; the app reports a build id (hash of its default screen) on registration. Build id 0 (a Needs screen, or an app from before build ids) isn't tracked: hashing the bytes took FruityFish's Needs screen and its app for two builds.
+- The game keeps the first screen of a name it showed in a session: a different build of it later made the game exit (0x8b = 128 + SIGSEGV: the game's own fault handler, no dump; the fault is in a binding's value copy, `0x2368f50`). The host keeps showing that build (its latest variant) until the game restarts; the app reports a build id (hash of its default screen) on registration. Build id 0 (a Needs screen, or an app from before build ids) isn't tracked: hashing the bytes took FruityFish's Needs screen and its app for two builds.
 - Hide with `Visible`, not alpha: an element at alpha 0 keeps the focus and the input.
 - A disabled navigable keeps the focus.
 - `setFocus` acts on a change of its index, and only takes the focus if its navigable has it or nothing has.
@@ -193,7 +198,7 @@ A phoned hands over to a newer installed one (sends it to the ELF loader, exits 
 so an old ELF sent at boot runs the newest; after an install, once the game isn't running. One that doesn't take over in
 10 s goes to `phoned/bad` and isn't tried again. `Restart: required` also shows a PS5 notification when it's installed
 mid-game. `phoned/stale` lists what waits for a restart (apps kept on an old screen, `phoned`); FruitBasket shows
-**Restart** on those rows and the reason on their page. `phoned/version`: the running phoned's version.
+**Restart** on those rows and the reason on their page. `phoned/version`: the running phoned's version, then `hot` when it takes over from an older one while the game runs (FruitBasket's update texts).
 
 FruitBasket's own Includes is FruitBasket system (phoned): no switch; an update shows on FruitBasket's row and its
 Update installs both. It isn't listed apart (app.c `deps_for`).
