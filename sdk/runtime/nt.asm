@@ -66,10 +66,8 @@ NCRET  equ 0xE7C2E50         ; 3 x u64 (a vector: 3 slots)
 NCARGS equ 0xE7C2650         ; 16 x u64 (in the free gap after LRING, to 0xE7C26D0); 0xE7C2E68.. is unused
 NCCTX  equ 0xE7C2EA8         ; 0x30: {args, ret, u32 argc, u32 0, 3 x u64 0}
 NCDONE equ 0xE7C2ED8         ; u32 calls done
-INSIDE equ 0xE7C2EDC         ; u32 threads inside this cave (+1 on entry, -1 at .orig): a new host updates the code in
-                             ; place while the game runs once the site is unhooked and this stays 0 (host.c install_nt)
-ORG 0x9369b00
-    lock inc dword [INSIDE]      ; (first: the host recognises a counted cave by these bytes)
+%include "spring.inc"       ; entered from SB_NT, which counts the threads inside: done -> its tail
+ORG NT_BODY
     push rax
     push rcx
     mov rax, [rdi]
@@ -104,11 +102,7 @@ ORG 0x9369b00
     cmp dword [NFLAG], 0
     jne .work
 .orig:
-    lock dec dword [INSIDE]
-    push rbp
-    mov rbp, rsp
-    push r15
-    jmp SITE+6
+    jmp SB_NT+SB_TAIL            ; (the springboard's tail runs the site's own instructions)
 .work:
     push rdi
     push rsi

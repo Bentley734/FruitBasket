@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Assemble the eboot code caves (nasm) and write <out>/caves.h for the runtime.
 nt.asm is assembled with a symbol map so g.asm can call its save/restore/notice helpers (<out>/ntsyms.inc).
+Also: SB (the hook springboards, sb.asm) with SB_ID, the id of their bytes (a host hands over mid-game only to one with
+the same springboards), and CTL_LAYOUT, a hash of every control-block address the caves and host.c name (a host that
+finds another layout in the game resets the control block, with every hook off).
 usage: mkcaves.py <out dir>"""
 import re, subprocess, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 out = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else '.'); os.makedirs(out, exist_ok=True)
 def P(n): return os.path.join(out, n)
-def nasm(src, dst): subprocess.check_call(['nasm', '-f', 'bin', '-I', out + '/', src, '-o', dst])
+def nasm(src, dst): subprocess.check_call(['nasm', '-f', 'bin', '-I', out + '/', '-I', HERE + '/', src, '-o', dst])
 
 # cave -> (source, size limit (the runtime's buffer for it), C form)
 CAVES = [('LOAD', 'load.asm', 0x3c0, 'array'), ('EV', 'ev.asm', 100, 'array'), ('WK', 'wk.asm', 0xc0, 'define'),
-         ('NT', 'nt.asm', 0x770, 'define'), ('G', 'g.asm', 0x640, 'define')]
+         ('NT', 'nt.asm', 0x770, 'define'), ('G', 'g.asm', 0x640, 'define'), ('SB', 'sb.asm', 0x100, 'array')]
 
 src = open(os.path.join(HERE, 'nt.asm')).read()
 open(P('_nt_map.asm'), 'w').write('[map symbols %s]\n' % P('_nt.map') + src)
@@ -30,4 +33,15 @@ for name, asm, limit, form in CAVES:
     assert len(code) <= limit, (name, 'too big', len(code), limit)
     print('cave %-4s %4d / %4d bytes' % (name, len(code), limit))
     L.append('static const char %s_HEX[] = "%s";' % (name, code.hex()) if form == 'array' else '#define %s_HEX "%s"' % (name, code.hex()))
+import hashlib
+sb = open(P('sb.bin'), 'rb').read()
+assert len(sb) == 0x100, ('SB', len(sb))
+L.append('#define SB_ID "%s"' % hashlib.sha1(sb).hexdigest()[:16])
+names = set()
+for fn in sorted(os.listdir(HERE)):
+    if not fn.endswith(('.asm', '.inc', '.c')): continue
+    for line in open(os.path.join(HERE, fn)):
+        m = re.match(r'\s*(\w+)\s+equ\s+((?:0x[eE]7[cC]|CTL)[^;]*)', line) or re.match(r'\s*#define\s+(\w+)\s+(\(CTL\s*\+[^)]*\))', line)
+        if m: names.add('%s=%s' % (m.group(1).upper(), re.sub(r'\s+', '', m.group(2)).lower()))
+L.append('#define CTL_LAYOUT 0x%su   // %d control-block names' % (hashlib.sha1('\n'.join(sorted(names)).encode()).hexdigest()[:8], len(names)))
 open(P('caves.h'), 'w').write('\n'.join(L) + '\n')

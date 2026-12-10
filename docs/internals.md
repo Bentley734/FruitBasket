@@ -9,7 +9,8 @@
      UDP 127.0.0.1:9120 (proto.h)                                    NT   0x71604f0  script thread
 ```
 
-The host writes small code caves into free space in the game's code and hooks four sites. It talks to the caves through
+The host writes small code caves into free space in the game's code and hooks four sites, each through a springboard
+that lets it replace the cave while the game runs (see Updating while the game runs). It talks to the caves through
 a control block (CTL) in free memory. Apps talk to the host over UDP.
 
 ## Console files
@@ -90,15 +91,39 @@ sends each one to the active app.
 At install, the host reads the title's content version from its `param.json` and a CRC-32C of 64 code bytes after
 each hook site (`SITES` in `host.c`). On a mismatch it logs one line and installs nothing.
 
-## Restarting phoned during a game
+## Updating while the game runs
 
-A replacement host compares active LOAD, EV and WK cave bytes with its build before re-arming the phone.
-An EV or WK mismatch refuses the session. A fresh install also refuses to clear CTL if the FruitBasket event or
-walker hook is still active or the notify site has changed. Stopping a host that refused installation leaves the hooks in place.
+Each hook site jumps to a fixed springboard entry (`sb.asm`, `spring.inc`, at `0x936b0c0`, 4 × 0x40). The entry
+counts the thread in (SBIN), runs the hook's code only while the host has it on (SBEN), and the code jumps back to the
+entry's tail, which counts the thread out and runs the site's displaced instructions. Springboards and sites are
+written once per game and never change after that. Everything behind them can be replaced while the game runs:
 
-NT and G form one version pair. If either active image differs, app models stay off until the game restarts.
-Request flags describe individual operations. A game thread can still be returning through old code after publishing
-a result. Stopping phoned or waiting a fixed number of frames gives no completion acknowledgement from that thread.
+1. SBEN 0 for the hook. Threads arriving now run the game's own code.
+2. Wait until SBIN is 0. A thread counts itself in with a locked add before it reads SBEN, so once the host has
+   cleared SBEN and then reads 0, no thread is in the code and none can enter it. (The host waits up to 5 s: a load
+   waiting on an edit spins ~2 s. It tries three times, then leaves the hook off until the game restarts.)
+3. Rewrite the code in place.
+4. Wait 20 ms (`SETTLE_US`), then SBEN 1. A CPU can fetch the old code ahead of the count-in; it still reads SBEN 0
+   and takes the tail if SBEN stays 0 longer than it runs ahead. `tests/springboard_test.py` crashes without the wait.
+
+A new phoned does this per hook whose code differs from its build (NT also replaces G, which only runs inside NT). If
+the control block's layout differs (`CTL_LAYOUT`, a hash of every CTL name the caves and `host.c` define, written to
+CTLVER), it turns every hook off, resets the control block (keeping the registered models and the session id) and
+rewrites all of them.
+
+A phoned with the same springboards (`FBSPRING:<SB_ID>` in its ELF) takes over at once when installed mid-game;
+otherwise, or with `restart: required`, it waits for the game to close. The screens the game already showed this
+session go to `phoned/seen` (keyed by SESSION in the control block), so the new phoned keeps showing those builds.
+
+Stopping phoned turns every hook off and leaves the springboards. A game whose sites hold anything else (hooks from a
+FruitBasket before springboards) is refused until it restarts; `phoned/stale` lists `phoned` meanwhile.
+
+Frozen (changing them needs a game restart, and the next phoned refuses the session until then): `sb.asm`,
+`spring.inc` (springboard and code addresses), SBIN/SBEN/CTLVER/SESSION, and the kept model cells
+(`0xf80–0x1080`, MENT `0x3d0–0x400`).
+
+Still needs a game restart: another build of an app's screen (the game keeps the first one it showed) and the
+framework UI edits (the game loads those files once).
 
 ## CTL map
 
@@ -114,12 +139,15 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 | `0x500–0x540` | text requests, walker hits, ring index |
 | `0x540–0x650` | load log ring (diagnostics) |
 | `0x700–0x764` | grid state, model owner |
+| `0x7f0–0x7f8` | CTLVER (control-block layout), SESSION (game session id) |
 | `0x800–0xc40` | event ring |
 | `0xc40–0xe40` | walker ring |
+| `0xe40–0xee0` | native call (NCREQ…NCDONE; arguments at `0x650–0x6d0`) |
+| `0xee0–0xf00` | springboards: SBIN, SBEN (4 × u32 each: nt, load, ev, wk) |
 | `0xf00–0x1080` | notices, model requests |
 
 Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
-WK `0x936b200`. The host only writes a cave whose area is free or already holds our code.
+springboards `0x936b0c0`, WK `0x936b200`. The host only writes a cave whose area is free or already holds our code.
 
 ## After a game update
 
@@ -151,12 +179,11 @@ it, recheck:
 - Hide with `Visible`, not alpha: an element at alpha 0 keeps the focus and the input.
 - A disabled navigable keeps the focus.
 - `setFocus` acts on a change of its index, and only takes the focus if its navigable has it or nothing has.
-- Restart the game to load a changed NT or G image.
-- Reboot after a game crash before sending payloads: one left over from the crashed game attached to the next.
+- After two game crashes in a row, reboot before sending payloads: one left over from the crashed game attached to the next.
   phoned enforces it: when a game it hooked leaves a dump (`/user/devlog/system/sce_coredumps.0/PPSA38500_<epoch>`,
-  there from the crash until ~3 s after the process ends, so polled while the game runs), it hooks nothing and starts
-  no game payloads until the console reboots
-  (`phoned/crashed` holds the boot time; create `phoned/unguard` to lift it).
+  there from the crash until ~3 s after the process ends, so polled while the game runs), it counts a crash. A session
+  that ends without one resets the count. At 2 in a row it hooks nothing and starts no game payloads until the console
+  reboots (`phoned/crashed` holds the boot time and the count; create `phoned/unguard` to lift it).
 
 ## phoned updates
 

@@ -98,7 +98,10 @@ static const uint8_t NORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56}
 #define WIDX  (CTL + 0x518)
 #define TDST  (CTL + 0x520)   // 4 x u32 object << 16 | offset
 #define GREQ  (CTL + 0x700)
-#define INSIDE (CTL + 0xedc)  // u32 threads inside the notify cave (nt.asm): hot update waits for 0
+#define SBIN  (CTL + 0xee0)   // 4 x u32 threads inside hook i's code (spring.inc: nt, load, ev, wk)        FROZEN
+#define SBEN  (CTL + 0xef0)   // 4 x u32 1 = hook i's code runs (0: the site runs the game's own code)       FROZEN
+#define CTLVER (CTL + 0x7f0)  // u32 CTL_LAYOUT (caves.h) of the host that set the control block up        FROZEN
+#define SESSION (CTL + 0x7f4) // u32 this game session's id: phoned/seen (screens the game showed) is for it FROZEN
 #define NCREQ (CTL + 0xe40)   // u32 native call (nt.asm): 1 = call, 2 busy, 3 done; block NCREQ..+0x9c, args 16 x u64 at CTL + 0x650 (apps write it)
 #define GCNT  (CTL + 0x704)
 #define GOBJ  (CTL + 0x708)
@@ -230,47 +233,66 @@ static void jmp_at(uint8_t j[8], const uint8_t orig[8], uint64_t site, uint64_t 
     memcpy(j, orig, 8); int32_t r = (int32_t)(cave - (site + 5)); j[0] = 0xe9; memcpy(j + 1, &r, 4); memset(j + 5, 0x90, nops);
 }
 
-// ---- hooks: walker + notify (installed after the load/event hooks) ----
-static void install_wk(uint8_t j[8], uint8_t *c, int n) {
-    uint8_t s[8], cur[0x80];
-    if (prw(WSITE, s, 8, 0)) { L("walker site unreadable"); return; }
-    if (!memcmp(s, j, 8)) { L("walker hook present"); return; }
-    if (memcmp(s, WORIG, 8)) { L("walker site not original"); return; }
-    if (prw(WCAVE, cur, sizeof cur, 0) || !(allz(cur, sizeof cur) || !memcmp(cur, c, 11))) { L("walker cave area not free"); return; }
-    if (prw(WCAVE, c, n, 1) || prw(WSITE, j, 8, 1)) { L("walker hook write failed"); return; }
-    L("walker hook in");
+// ---- hooks: springboards (sb.asm, spring.inc) and the hooks' code behind them ----
+// Each site jumps to its springboard entry, written once per game and never changed. The entry counts the threads in
+// the hook's code (SBIN) and runs it only while SBEN is set; the code goes back to the entry's tail, which runs the
+// site's displaced instructions. So a host replaces a hook's code while the game runs: SBEN 0, wait for SBIN 0, rewrite,
+// SBEN 1. A thread counts itself in (a locked add) before it reads SBEN: once the host has cleared SBEN and then reads
+// SBIN 0, no thread is in the code and none can enter it. Meanwhile the site runs the game's own code.
+#define SPRING 0x936b0c0ull   // 4 entries of 0x40 (spring.inc)
+#define SB_N   0x100
+#define G_MAX  0x640
+enum { H_NT, H_LOAD, H_EV, H_WK, NHOOK };
+#define HALL ((1u << NHOOK) - 1)
+static const struct hook { const char *name; uint64_t site; const uint8_t *orig; int nops; uint64_t code; int max; const char *hex; const char *const *old; } HK[NHOOK] = {
+    { "notify", NSITE, NORIG, 1, NCAVE, 0x770, NT_HEX, (const char *const[]){ "\x50\x51\x48\x8b\x07", "\x83\x3c\x25", "\xF0\xFF\x04\x25", 0 } },
+    { "load", SITE, ORIG, 1, CAVE, LOAD_MAX, LOAD_HEX, (const char *const[]){ 0 } },
+    { "event", ESITE, EORIG, 1, ECAVE, 100, EV_HEX, (const char *const[]){ 0 } },
+    { "walker", WSITE, WORIG, 2, WCAVE, 0xc0, WK_HEX, (const char *const[]){ "\xc6\x85\x5b\xfd", 0 } } };   // (old: earlier builds' first bytes)
+static uint8_t g_hc[NHOOK][0x770], g_gc[G_MAX], g_sb[SB_N]; static int g_hn[NHOOK], g_gn;   // this build's code
+static int g_nt;      // notify + grid code are this build's and on: models and grid entry available
+static int g_legacy;  // the game has hooks this phoned can't take over (an older FruitBasket's): until the game restarts
+static void stale_write(void);
+static int hooks_decode(void) {
+    memset(g_hc, 0, sizeof g_hc); memset(g_gc, 0, sizeof g_gc);   // (the areas' zero padding)
+    if (hexb(SB_HEX, g_sb, sizeof g_sb) != SB_N) { L("springboards: not %d bytes", SB_N); return -1; }
+    for (int h = 0; h < NHOOK; h++) if ((g_hn[h] = hexb(HK[h].hex, g_hc[h], HK[h].max)) < 0) { L("%s code too big for its area", HK[h].name); return -1; }
+    if ((g_gn = hexb(G_HEX, g_gc, G_MAX)) < 0) { L("grid code too big for its area"); return -1; }
+    return 0;
 }
-static int g_nt;   // notify + grid caves are this build's: models and grid entry available
-static void unhook(uint64_t site, const uint8_t orig[8], uint64_t cave, int nops);
-static void install_nt(void) {
-    uint8_t s[8], j[8], c[0x770], cur[0x770], gc[0x640], gcur[0x640];
-    int n = hexb(NT_HEX, c, sizeof c), gn = hexb(G_HEX, gc, sizeof gc); jmp_at(j, NORIG, NSITE, NCAVE, 1); g_nt = 0;
-    if (n < 0 || gn < 0) { L("notify/grid cave too big for its area"); return; }
-    if (prw(NSITE, s, 8, 0)) { L("notify site unreadable"); return; }
-    if (!memcmp(s, j, 8)) {        // adopted: only if the code in the game is exactly this build's (never patch live code)
-        if (prw(NCAVE, cur, n, 0)) { L("notify cave unreadable"); return; }
-        if (!memcmp(cur, c, n) && !prw(GCAVE, gcur, gn, 0) && !memcmp(gcur, gc, gn)) { g_nt = 1; L("notify hook present (same code)"); return; }
-        if (memcmp(cur, "\xF0\xFF\x04\x25", 4)) {   // an older cave without the counter: never rewrite live code
-            L("notify hook present with other code (no thread counter): app models off until the game restarts"); return; }
-        // hot update: unhook (the site back to the game's bytes, as on stop), wait until no thread is inside the old
-        // cave (INSIDE 0 for 0.5 s; G only runs from inside NT), then write the new code in place and hook again
-        unhook(NSITE, NORIG, NCAVE, 1);
-        int quiet = 0;
-        for (int i = 0; i < 250 && quiet < 25; i++) { usleep(20000); uint32_t in = 0; prw(INSIDE, &in, 4, 0); quiet = in ? 0 : quiet + 1; }
-        if (quiet < 25) { L("notify hot update: threads still inside the old cave after 5 s: left unhooked, models off until the game restarts"); return; }
-        if (prw(GCAVE, gc, gn, 1) || prw(NCAVE, c, n, 1) || prw(NSITE, j, 8, 1)) { L("notify hot update: write failed (left unhooked)"); return; }
-        g_nt = 1; L("notify hook updated in place (hot)"); return; }
-    if (memcmp(s, NORIG, 8)) { L("notify site not original: no models"); return; }
-    // free, or an earlier build of our caves (unreferenced: the site is original)
-    if (prw(NCAVE, cur, n, 0) || !(allz(cur, n) || !memcmp(cur, "\x50\x51\x48\x8b\x07", 5) || !memcmp(cur, "\x83\x3c\x25", 3) || !memcmp(cur, "\xF0\xFF\x04\x25", 4))) { L("notify cave area not free"); return; }
-    if (prw(GCAVE, gcur, gn, 0) || !(allz(gcur, gn) || !memcmp(gcur, "\x48\x83\xec\x08", 4))) { L("grid cave area not free"); return; }
-    if (w32(GREQ, 0) || w32(NCREQ, 0) || w32(INSIDE, 0)) return;                      // grid entry off until the runtime arms it; no stale call
-    if (prw(GCAVE, gc, gn, 1) || prw(NCAVE, c, n, 1) || prw(NSITE, j, 8, 1)) { L("notify hook write failed"); return; }
-    g_nt = 1; L("notify hook in");
+static uint64_t sb_entry(int h) { return SPRING + 0x40ull * h; }
+// A hook's code is compared and written as its whole area (HK max, G_MAX), zero-padded after the code: an update
+// to a shorter build clears the old tail, and an old build with extra bytes still counts as different.
+static int hook_same(int h) {   // 1: the game has this build's code for hook h (notify: and the grid code it calls)
+    uint8_t cur[0x770]; if (prw(HK[h].code, cur, HK[h].max, 0) || memcmp(cur, g_hc[h], HK[h].max)) return 0;
+    if (h == H_NT) { uint8_t g[G_MAX]; if (prw(GCAVE, g, G_MAX, 0) || memcmp(g, g_gc, G_MAX)) return 0; }
+    return 1;
 }
-static void unhook(uint64_t site, const uint8_t orig[8], uint64_t cave, int nops) {
-    uint8_t s[8], j[8]; jmp_at(j, orig, site, cave, nops); if (!prw(site, s, 8, 0) && !memcmp(s, j, 8)) prw(site, (void *)orig, 8, 1);
+static int area_free(uint64_t a, int n, const uint8_t *mine, const char *const *old) {   // zero, or our code (this or an earlier build)
+    uint8_t cur[0x770]; if (prw(a, cur, n, 0)) return 0;
+    if (allz(cur, n) || !memcmp(cur, mine, 4)) return 1;
+    for (; old && *old; old++) if (!memcmp(cur, *old, strlen(*old))) return 1;
+    return 0;
 }
+static int hooks_drain(unsigned mask) {   // the hooks in mask off, then wait (<= 5 s) until no thread is inside them: 1 drained
+    for (int h = 0; h < NHOOK; h++) if ((mask >> h & 1) && w32(SBEN + 4 * h, 0)) return 0;
+    for (int i = 0; i < 500; i++) {
+        usleep(10000); int busy = 0;
+        for (int h = 0; h < NHOOK; h++) if (mask >> h & 1) { uint32_t in = 1; if (dr(SBIN + 4 * h, &in, 4)) return 0; busy |= in != 0; }
+        if (!busy) return 1;
+    }
+    return 0;
+}
+// After a rewrite, a hook stays off for SETTLE before it is on again: a thread can fetch the code's old bytes ahead of
+// counting itself in; it then reads SBEN 0 and takes the tail, as long as SBEN stays 0 for longer than it runs ahead
+// (the springboard test shows a crash without this wait)
+#define SETTLE_US 20000
+static int hooks_on(unsigned mask) { int e = 0; for (int h = 0; h < NHOOK; h++) if (mask >> h & 1) e |= w32(SBEN + 4 * h, 1); return e; }
+static int hook_write(int h) {   // only while hook h is off and drained, or not reachable yet (the whole area: see hook_same)
+    if (h == H_NT && prw(GCAVE, g_gc, G_MAX, 1)) return -1;
+    return prw(HK[h].code, g_hc[h], HK[h].max, 1);
+}
+static uint32_t session_new(void) { uint32_t v = (uint32_t)(phone_now() * 1000.0) ^ ((uint32_t)getpid() << 16); return v ? v : 1; }
 
 // ---- the app registry ----
 struct app {
@@ -336,63 +358,75 @@ static int game_build_ok(void) {   // 1 ok, 0 another build, -1 code not readabl
     if (!v[0]) { static int said; if (!said++) L("game version not readable (%s): going by the site code only", PARAM); }
     return 1;
 }
-static int install(void) {   // into one game session; 0 = hooks in (or adopted), -1 = retry, -2 = refused this session
-    { int ok = game_build_ok(); if (ok < 0) return -1; if (!ok) return -2; }
-    uint8_t sa[8], sb[8], sw[8], ja[8], jb[8], jw[8], cave[LOAD_MAX], ecave[100], wcave[0xc0], tab[0x40 * NFILES];
-    int cn = hexb(LOAD_HEX, cave, sizeof cave), en = hexb(EV_HEX, ecave, sizeof ecave);
-    int wn = hexb(WK_HEX, wcave, sizeof wcave);
-    if (cn < 0 || en < 0) { L("load/event cave too big"); return -2; }
-    if (wn < 0) { L("walker cave too big"); return -2; }
-    jmp_at(ja, ORIG, SITE, CAVE, 1); jmp_at(jb, EORIG, ESITE, ECAVE, 1);
-    jmp_at(jw, WORIG, WSITE, WCAVE, 2);
-    if (prw(SITE, sa, 8, 0) || prw(ESITE, sb, 8, 0) || prw(WSITE, sw, 8, 0)) return -1;
-    if (!memcmp(sb, jb, 8)) {
-        uint8_t active[sizeof ecave];
-        if (prw(ECAVE, active, en, 0)) return -1;
-        if (memcmp(active, ecave, en)) { L("event hook present with other code: restart the game"); return -2; }
-    }
-    if (!memcmp(sw, jw, 8)) {
-        uint8_t active[sizeof wcave];
-        if (prw(WCAVE, active, wn, 0)) return -1;
-        if (memcmp(active, wcave, wn)) { L("walker hook present with other code: restart the game"); return -2; }
-    }
-    file_table(tab); apps_unplace();
-    if (!memcmp(sa, ja, 8)) {                                                // an earlier run in this session
-        uint8_t now_[LOAD_MAX]; if (prw(CAVE, now_, cn, 0) || memcmp(now_, cave, cn)) { L("load hook present with other code (an older phoned): restart the game"); return -2; }
-        L("adopted the hooks of an earlier run: re-arming with this build's files");
-        if (memcmp(sb, jb, 8)) { if (memcmp(sb, EORIG, 8) || prw(ECAVE, ecave, en, 1) || prw(ESITE, jb, 8, 1)) L("event hook not installed"); }
-        // a fresh allocation on the next load (the old buffer is leaked: a swap in flight may still be reading it)
-        if (w32(NTAB, 0) || w32(READY, 0) || w32(ALLOC, TOTAL + APPAREA) || w64(BUF, 0) || w32(CLAIM, 0) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES)) { L("re-arm failed"); return -1; }
-        uint32_t prev = rdw(APPID);
-        if (prev != HOST_ID) {        // an older single-app runtime ran in this session: drop its models and grid entry
-            if (w32(GREQ, 0) || w32(GN, 0) || w32(AREQ, 0) || w64(AENT, 0) || w64(AENT2, 0) || w64(MENT, 0) || w64(MENT + 8, 0) || w64(MENT4, 0) || w32(APPID, HOST_ID)) return -1;
-            L("took over from app %x: its models and grid entry are dropped", prev); }
-        w32(GREQ, 0); w32(GN, 0);
-        install_wk(jw, wcave, wn); install_nt();
-        return 0;
-    }
-    if (memcmp(sa, ORIG, 8)) { L("load site not original: off"); return -2; }
-    uint8_t sn[8];
-    if (prw(NSITE, sn, 8, 0)) return -1;
-    if (!memcmp(sb, jb, 8) || !memcmp(sw, jw, 8) || memcmp(sn, NORIG, 8)) {
-        L("partial hook install: restart the game before resetting the control block"); return -2;
-    }
-    if (memcmp(sb, EORIG, 8) && memcmp(sb, jb, 8)) { L("event site not original: off"); return -2; }
-    uint8_t cur[0x40 + LOAD_MAX];   // the load cave's area (+0x40 before it) must be free or hold this cave (site original: unreferenced)
-    if (prw(CAVE - 0x40, cur, sizeof cur, 0) || !(allz(cur, sizeof cur) || (allz(cur, 0x40) && !memcmp(cur + 0x40, cave, cn)))) { L("load cave area not free: off"); return -2; }
-    if (memcmp(sb, jb, 8)) { uint8_t c2[0x80]; if (prw(ECAVE, c2, sizeof c2, 0) || !(allz(c2, sizeof c2) || !memcmp(c2, ecave, en))) { L("event cave area not free: off"); return -2; } }
-    // control block: zeroed, except our registered models (root names can't be registered twice per session)
+static int ctl_reset(uint32_t session) {   // zeroed but for the springboard cells and our registered models (root names can't be registered twice per session)
     static uint8_t z[CTL_N], keep[0x100], keep2[0x30]; int kept = 0;
     if (!dr(CTL + 0xf80, keep, sizeof keep) && *(uint32_t *)keep == 9 && *(uint64_t *)(keep + 0x58) && rdw(APPID) == HOST_ID) kept = 1;
     if (kept) dr(MENT, keep2, sizeof keep2);
-    if (dw(CTL, z, sizeof z)) { L("control block not writable"); return -1; }
-    if (kept) { dw(CTL + 0xf80, keep, sizeof keep); dw(MENT, keep2, sizeof keep2); L("kept the registered models across the reinstall"); }
-    if (w32(APPID, HOST_ID) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES) || w32(ALLOC, TOTAL + APPAREA)) return -1;
-    if (prw(CAVE, cave, cn, 1) || prw(ECAVE, ecave, en, 1)) { L("cave write failed"); return -1; }
-    int e = prw(SITE, ja, 8, 1); if (memcmp(sb, jb, 8)) e |= prw(ESITE, jb, 8, 1);
-    L("hooks in (rc %d): %d framework files, %u bytes to allocate", e, NFILES, TOTAL + APPAREA);
-    if (!e) { install_wk(jw, wcave, wn); install_nt(); }
-    return e ? -1 : 0;
+    // (never SBIN / SBEN: a thread between its count in and out would leave SBIN wrapped)
+    if (dw(CTL, z, SBIN - CTL) || dw(SBEN + 16, z, CTL + CTL_N - (SBEN + 16))) { L("control block not writable"); return -1; }
+    if (kept) { dw(CTL + 0xf80, keep, sizeof keep); dw(MENT, keep2, sizeof keep2); L("kept the registered models across the reset"); }
+    uint8_t tab[0x40 * NFILES]; file_table(tab);
+    if (w32(APPID, HOST_ID) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES) || w32(ALLOC, TOTAL + APPAREA) || w32(CTLVER, CTL_LAYOUT) || w32(SESSION, session)) return -1;
+    return 0;
+}
+static int adopt(void) {   // every site jumps to our springboards: an earlier phoned's hooks this session
+    uint8_t cur[SB_N]; static int tries;
+    if (prw(SPRING, cur, SB_N, 0)) return -1;
+    if (memcmp(cur, g_sb, SB_N)) { L("the game's hook springboards are another build's: this phoned's hooks wait for a game restart"); g_legacy = 1; stale_write(); return -2; }
+    unsigned upd = 0; int relayout = rdw(CTLVER) != CTL_LAYOUT;
+    for (int h = 0; h < NHOOK; h++) if (relayout || !hook_same(h)) upd |= 1u << h;
+    if (upd) {
+        if (!hooks_drain(relayout ? HALL : upd)) {
+            L("hot update: a game thread was still inside the old code after 5 s (hooks %x off, the game's own code runs): %s", upd, ++tries < 3 ? "trying again" : "left off until the game restarts");
+            if (tries < 3) return -1;
+            g_legacy = 1; stale_write(); return -2; }
+        tries = 0;
+        if (relayout) { uint32_t was = rdw(CTLVER), sess = rdw(SESSION); L("control block layout %08x -> %08x: reset (every hook off)", was, CTL_LAYOUT); if (ctl_reset(sess ? sess : session_new())) return -1; }
+        for (int h = 0; h < NHOOK; h++) if (upd >> h & 1) { if (hook_write(h)) { L("hot update: %s code write failed (left off)", HK[h].name); return -1; } L("hot update: %s code replaced while the game runs", HK[h].name); }
+        usleep(SETTLE_US);
+    }
+    L("adopted the hooks of an earlier run: re-arming with this build's files");
+    uint8_t tab[0x40 * NFILES]; file_table(tab);
+    // a fresh allocation on the next load (the old buffer is leaked: a swap in flight may still be reading it)
+    if (w32(NTAB, 0) || w32(READY, 0) || w32(ALLOC, TOTAL + APPAREA) || w64(BUF, 0) || w32(CLAIM, 0) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES)) { L("re-arm failed"); return -1; }
+    uint32_t prev = rdw(APPID);
+    if (prev != HOST_ID) {        // an older single-app runtime ran in this session: drop its models and grid entry
+        if (w32(GREQ, 0) || w32(GN, 0) || w32(AREQ, 0) || w64(AENT, 0) || w64(AENT2, 0) || w64(MENT, 0) || w64(MENT + 8, 0) || w64(MENT4, 0) || w32(APPID, HOST_ID)) return -1;
+        L("took over from app %x: its models and grid entry are dropped", prev); }
+    w32(GREQ, 0); w32(GN, 0);
+    if (!rdw(SESSION)) w32(SESSION, session_new());
+    if (hooks_on(HALL)) { L("hooks: could not turn them on"); return -1; }
+    g_nt = 1; return 0;
+}
+static int install(void) {   // into one game session; 0 = hooks in (or adopted), -1 = retry, -2 = refused this session
+    { int ok = game_build_ok(); if (ok < 0) return -1; if (!ok) return -2; }
+    if (hooks_decode()) return -2;
+    uint8_t s[NHOOK][8], j[NHOOK][8], cur[SB_N]; int ours = 0, orig = 0;
+    for (int h = 0; h < NHOOK; h++) {
+        jmp_at(j[h], HK[h].orig, HK[h].site, sb_entry(h), HK[h].nops);
+        if (prw(HK[h].site, s[h], 8, 0)) return -1;
+        ours += !memcmp(s[h], j[h], 8); orig += !memcmp(s[h], HK[h].orig, 8);
+    }
+    g_nt = 0; apps_unplace();
+    if (ours == NHOOK) return adopt();
+    if (ours || orig != NHOOK) {
+        L("the game has hooks from an older FruitBasket (before hot updates) or another payload (%d of %d sites ours, %d original): restart the game once", ours, NHOOK, orig);
+        g_legacy = 1; stale_write(); return -2; }
+    // fresh: every site is original, so our areas are unreferenced: free, or earlier builds of our code
+    if (prw(SPRING, cur, SB_N, 0) || !(allz(cur, SB_N) || !memcmp(cur, g_sb, SB_N))) { L("springboard area not free: off"); return -2; }
+    for (int h = 0; h < NHOOK; h++) if (!area_free(HK[h].code, g_hn[h], g_hc[h], HK[h].old)) { L("%s code area not free: off", HK[h].name); return -2; }
+    if (!area_free(GCAVE, g_gn, g_gc, (const char *const[]){ "\x48\x83\xec\x08", 0 })) { L("grid code area not free: off"); return -2; }
+    { uint8_t pre[0x40]; if (prw(CAVE - 0x40, pre, sizeof pre, 0) || !allz(pre, sizeof pre)) { L("load code area not free: off"); return -2; } }
+    static const uint8_t z[0x20];
+    if (ctl_reset(session_new()) || dw(SBIN, z, sizeof z)) return -1;          // every hook off, no thread counted
+    for (int h = 0; h < NHOOK; h++) if (hook_write(h)) { L("%s code write failed", HK[h].name); return -1; }
+    if (prw(SPRING, g_sb, SB_N, 1) || prw(SPRING, cur, SB_N, 0) || memcmp(cur, g_sb, SB_N)) { L("springboard write failed"); return -1; }
+    int e = 0; for (int h = 0; h < NHOOK; h++) e |= prw(HK[h].site, j[h], 8, 1);
+    if (e) { L("hook site write failed: off (the sites written run the game's own code)"); return -2; }
+    usleep(SETTLE_US);
+    if (hooks_on(HALL)) { L("hooks: could not turn them on"); return -1; }   // (the retry adopts them)
+    g_nt = 1; L("hooks in (springboards %s, layout %08x): %d framework files, %u bytes to allocate", SB_ID, CTL_LAYOUT, NFILES, TOTAL + APPAREA);
+    return 0;
 }
 static int fill(void) {          // BUF comes from the game's operator new on the next file load
     uint64_t b = rq(BUF); if (!b) return 1;
@@ -405,16 +439,36 @@ static int fill(void) {          // BUF comes from the game's operator new on th
     if (dw(b + NEEDLES, nd, sizeof nd) || dr(b + NEEDLES, chk, sizeof chk) || memcmp(nd, chk, sizeof nd)) { L("buffer write failed"); return -1; }
     w32(READY, 1); L("buffer %lx filled, swaps armed", (unsigned long)b); return 0;
 }
-static void uninstall(void) {
-    unhook(SITE, ORIG, CAVE, 1); unhook(ESITE, EORIG, ECAVE, 1); unhook(WSITE, WORIG, WCAVE, 2); unhook(NSITE, NORIG, NCAVE, 1);
-    L("hooks removed");
+static void uninstall(void) {   // every hook off (the game's own code runs); the springboards stay for the next phoned
+    L(hooks_drain(HALL) ? "hooks off" : "hooks off (a game thread was still inside one)");
 }
 // the game keeps the first screen of a name it showed this session: a different build of it (an update) later made it
 // exit (0x8b). Per game: the build each app showed first and its latest bytes; a later build is shown those until a restart
 static void stale_write(void);
 static struct seen { char slug[24]; uint32_t build, ssize; int npages; uint32_t poff[PH_MAXPAGES], psz[PH_MAXPAGES]; uint8_t *screen; } g_seen[PH_MAXAPPS];
+// phoned/seen: g_seen for this game session (SESSION in the control block), so a phoned that takes over mid-game keeps
+// showing the screen builds the game already showed (another build of one made the game exit)
+#define SEENF PDIR "/seen"
+static uint32_t g_session;
+static void seen_save(void) {
+    if (!g_session) return;
+    FILE *f = fopen(SEENF ".new", "wb"); if (!f) return;
+    uint32_t hs = offsetof(struct seen, screen); fwrite("FBSEEN1", 8, 1, f); fwrite(&g_session, 4, 1, f); fwrite(&hs, 4, 1, f);
+    for (int i = 0; i < PH_MAXAPPS; i++) if (g_seen[i].screen) { fwrite(&g_seen[i], hs, 1, f); fwrite(g_seen[i].screen, g_seen[i].ssize, 1, f); }
+    fclose(f); rename(SEENF ".new", SEENF);
+}
+static void seen_load(void) {   // after install: this session's id; the screens an earlier phoned saw the game show in it
+    g_session = rdw(SESSION); if (!g_session) return;
+    size_t n = 0; char *b = fb_slurp(SEENF, 64 << 20, &n); uint32_t hs = offsetof(struct seen, screen);
+    if (!b || n < 16 || memcmp(b, "FBSEEN1", 8) || *(uint32_t *)(b + 8) != g_session || *(uint32_t *)(b + 12) != hs) { free(b); return; }
+    size_t o = 16; int k = 0;
+    while (k < PH_MAXAPPS && o + hs <= n) {
+        struct seen e; memcpy(&e, b + o, hs); o += hs; if (e.ssize > n - o) break;
+        if (!(e.screen = malloc(e.ssize))) break; memcpy(e.screen, b + o, e.ssize); o += e.ssize; free(g_seen[k].screen); g_seen[k++] = e; }
+    free(b); if (k) L("%d app screen build(s) the game already showed this session (from the phoned before)", k);
+}
 static void seen_reset(void) {   // a new game: nothing shown yet, apps kept on an old build get their own screen back
-    for (int i = 0; i < PH_MAXAPPS; i++) free(g_seen[i].screen); memset(g_seen, 0, sizeof g_seen);
+    for (int i = 0; i < PH_MAXAPPS; i++) free(g_seen[i].screen); memset(g_seen, 0, sizeof g_seen); g_session = 0; g_legacy = 0;
     for (int k = 0; k < PH_MAXAPPS; k++) { struct app *a = &A[k]; if (!a->used || !a->stale || !a->own) continue;
         free(a->screen); a->screen = a->own; a->own = NULL; a->ssize = a->sgot = a->osize; a->npages = a->onp;
         memcpy(a->poff, a->opoff, sizeof a->poff); memcpy(a->psz, a->opsz, sizeof a->psz); a->stale = 0; a->sbuf = 0;
@@ -437,6 +491,7 @@ static void seen_check(struct app *a) {
     uint8_t *c = malloc(a->ssize); if (!c) return;
     memcpy(c, a->screen, a->ssize); free(s->screen); s->screen = c;
     memcpy(s->slug, a->slug, 24); s->build = a->build; s->ssize = a->ssize; s->npages = a->npages; memcpy(s->poff, a->poff, sizeof s->poff); memcpy(s->psz, a->psz, sizeof s->psz);
+    seen_save();
 }
 // app screens: copied into the app area once per buffer; the dev-app screen entry (TAB[3]) points at the active app's
 static int place_screen(struct app *a) {
@@ -1130,13 +1185,16 @@ static int elf_send(const char *path) {    // to the ELF loader, as tools/send.p
 }
 // ---- crash guard ----
 // A game that crashed can leave the console unstable: the next session we hook (or a payload we start in it) has taken
-// the whole console down. So once a game dump appears for a game we hooked, phoned hooks nothing and starts no game
-// payloads until the console reboots (GUARD holds the boot time; phoned is re-sent often). <PDIR>/unguard lifts it.
+// the whole console down. So after GUARD_AFTER crashed sessions in a row (a game dump appeared for a game we hooked, with
+// no clean session between), phoned hooks nothing and starts no game payloads until the console reboots. A session that
+// ends without a dump resets the count. GUARD holds "<boot time> <crashes in a row>" (phoned is re-sent often);
+// <PDIR>/unguard or a reboot clears it.
 // The dump is DUMPS/PPSA38500_<epoch>, made when the game crashes (it lives ~5 s more) and deleted by Crash Report
 // ~3 s after it's gone: it is polled every 2 s while the hooked game runs, and for 10 s after.
 #define DUMPS "/user/devlog/system/sce_coredumps.0"
 #define GUARD PDIR "/crashed"
-static int g_guard; static time_t g_twfrom, g_twatch;   // the session's start; dumps since g_twfrom are looked for until g_twatch
+#define GUARD_AFTER 2
+static int g_guard, g_crashes; static time_t g_twfrom, g_twatch;   // the session's start; dumps since g_twfrom are looked for until g_twatch
 static int dump_since(time_t t, char *name, size_t n) {
     DIR *d = opendir(DUMPS); if (!d) { static int said; if (!said++) L("crash guard: can't read %s", DUMPS); return 0; }
     struct dirent *e; struct stat st; char p[512]; int hit = 0;
@@ -1147,22 +1205,29 @@ static int dump_since(time_t t, char *name, size_t n) {
     }
     closedir(d); return hit;
 }
-static void guard_load(void) {
-    char *b = fb_slurp(GUARD, 32, NULL); long was = b ? atol(b) : 0; free(b);
-    if (was && labs(was - fb_boot_time()) < 30) { g_guard = 1; L("crash guard: on (a game crashed this boot): reboot to hook the game again"); }
-    else unlink(GUARD);
+static void guard_save(void) {
+    if (!g_crashes) { unlink(GUARD); return; }
+    char b[48]; int n = snprintf(b, sizeof b, "%ld %d\n", fb_boot_time(), g_crashes); fb_put(GUARD, b, (size_t)n);
+}
+static void guard_load(void) {   // (an older phoned's file: "<boot time>" alone, written on its first crash: one crash)
+    char *b = fb_slurp(GUARD, 48, NULL); long was = 0; int c = 0; if (b) { char *e = NULL; was = strtol(b, &e, 10); c = e && *e == ' ' ? atoi(e + 1) : 1; } free(b);
+    if (!was || labs(was - fb_boot_time()) >= 30) { unlink(GUARD); return; }
+    g_crashes = c;
+    if (c >= GUARD_AFTER) { g_guard = 1; L("crash guard: on (%d game crashes in a row this boot): reboot to hook the game again", c); }
+    else L("crash guard: %d game crash(es) in a row this boot (on at %d)", c, GUARD_AFTER);
 }
 static void guard_check(void) {
     if (g_guard || !g_twatch) return;
     char name[256];
     if (dump_since(g_twfrom - 2, name, sizeof name)) {
-        g_guard = 1; g_twatch = 0; char b[32]; int n = snprintf(b, sizeof b, "%ld\n", fb_boot_time()); fb_put(GUARD, b, (size_t)n);
-        L("crash guard: the game crashed (dump %s): no hooks or game payloads until the console reboots", name);
-    } else if (time(NULL) > g_twatch) g_twatch = 0;
+        g_twatch = 0; g_crashes++; guard_save();
+        if (g_crashes >= GUARD_AFTER) { g_guard = 1; L("crash guard: the game crashed again (dump %s, %d in a row): no hooks or game payloads until the console reboots", name, g_crashes); }
+        else L("crash guard: the game crashed (dump %s, %d in a row): the next game is still hooked; on at %d", name, g_crashes, GUARD_AFTER);
+    } else if (time(NULL) > g_twatch) { g_twatch = 0; if (g_crashes) { g_crashes = 0; guard_save(); L("crash guard: a clean session: the crash count is reset"); } }
 }
 static void guard_tick(double t) {
     static double tl; if (t - tl < 2) return; tl = t;
-    if (phone_trigger("unguard")) { g_guard = 0; g_twatch = 0; unlink(GUARD); L("crash guard: lifted (unguard)"); }
+    if (phone_trigger("unguard")) { g_guard = 0; g_crashes = 0; g_twatch = 0; unlink(GUARD); L("crash guard: lifted (unguard)"); }
     guard_check();
 }
 
@@ -1223,7 +1288,8 @@ static void apps_launch(double t) {
 // ---- phoned updates: FruitBasket installs a newer phoned as the package "phoned" (apps/phoned: app.elf, app.json
 // with its version and "restart": required / recommended). This phoned hands over to it - sends it to the ELF loader and
 // exits once it has taken over (OWNER) - at start (an old phoned sent at boot runs the newest installed one) and, after
-// an install, once the game isn't running (a new host mid-game wouldn't know which screens the game showed). One that
+// an install, at once when it has this one's springboards (it updates the hooks' code while the game runs and reads
+// phoned/seen for the screens the game showed), else once the game isn't running. One that
 // doesn't take over in 10 s is marked bad (phoned/bad) and not tried again.
 #ifndef PHONED_VERSION
 #define PHONED_VERSION FB_VERSION
@@ -1233,13 +1299,16 @@ struct notify_req { char pad[45]; char message[3075]; };   // (the payload SDK's
 int sceKernelSendNotificationRequest(int, struct notify_req *, size_t, int);
 static void notify(const char *msg) { struct notify_req r; memset(&r, 0, sizeof r); snprintf(r.message, sizeof r.message, "%s", msg); sceKernelSendNotificationRequest(0, &r, sizeof r, 0); L("notified: %s", msg); }
 static long g_tinst;   // the installed phoned package's build stamp (host_newer)
+__attribute__((used)) static const char fb_spring[] = "FBSPRING:" SB_ID;   // (in the ELF: a phoned with these springboards takes over mid-game)
+static int g_insthot;  // the installed phoned has them
 static int host_newer(char ver[24], char restart[16]) {   // the installed phoned package: newer than this one, not bad
     char *j = fb_slurp(HOSTPKG "/app.json", 8192, NULL); ver[0] = 0; fb_json_str(j, "version", ver, 24);
     if (restart) { restart[0] = 0; fb_json_str(j, "restart", restart, 16); } free(j);
     struct stat st; int c = ver[0] ? fb_vercmp(ver, PHONED_VERSION) : -1;
     if (c < 0 || stat(HOSTPKG "/app.elf", &st)) return 0;
     static time_t seen; static long t; if (st.st_mtime != seen) {   // (read again only when it changes)
-        size_t n = 0; char *e = fb_slurp(HOSTPKG "/app.elf", 64 << 20, &n); t = fb_stamp_time(e, n, "PHSTAMP:"); free(e); seen = st.st_mtime; }
+        size_t n = 0; char *e = fb_slurp(HOSTPKG "/app.elf", 64 << 20, &n); t = fb_stamp_time(e, n, "PHSTAMP:");
+        g_insthot = 0; for (size_t i = 0; e && !g_insthot && i + sizeof fb_spring - 1 <= n; i++) g_insthot = !memcmp(e + i, fb_spring, sizeof fb_spring - 1); free(e); seen = st.st_mtime; }
     g_tinst = t;
     if (!c && t <= fb_stamp_time(fb_stamp, sizeof fb_stamp, "PHSTAMP:")) return 0;   // the same version: newer only by its build stamp
     char id[64]; snprintf(id, sizeof id, "%s %ld", ver, t);
@@ -1250,7 +1319,7 @@ static int g_hostwait;   // a newer phoned installed, waiting for the game to cl
 static void stale_write(void) {   // phoned/stale: what waits for a restart (FruitBasket shows it): apps on an old screen, "phoned"
     FILE *f = fopen(PDIR "/stale.new", "w"); if (!f) return;
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && A[k].stale) fprintf(f, "%s\n", A[k].slug);
-    if (g_hostwait) fprintf(f, "phoned\n");
+    if (g_hostwait || g_legacy) fprintf(f, "phoned\n");
     fclose(f); rename(PDIR "/stale.new", PDIR "/stale");
 }
 static int handoff(const char *why) {   // 1: the newer phoned took over (this one exits)
@@ -1280,6 +1349,7 @@ static void prof_report(double t) {
 static void host_tick(double t) {   // every 5 s: a newer phoned installed? hand over now, or once the game closes
     static double tl; if (t - tl < 5) return; tl = t;
     char ver[24], restart[16]; int newer = host_newer(ver, restart);
+    if (newer && g_pid > 0 && g_insthot && !g_legacy && strcmp(restart, "required")) { handoff("installed, while the game runs"); return; }
     if (newer && g_pid > 0 && !g_hostwait) {
         g_hostwait = 1; stale_write(); L("phoned %s installed: it takes over once the game closes", ver);
         if (!strcmp(restart, "required")) notify("FruitBasket updated: close the game to finish the update");
@@ -1382,7 +1452,7 @@ int main(void) {
         if (g_pid < 0) continue;
         if (state == 0) {
             int r = install();
-            if (r == 0) { state = 1; eseen = rdw(EIDX); wseen = 0; memset(hits, 0, sizeof hits); }
+            if (r == 0) { state = 1; eseen = rdw(EIDX); wseen = 0; memset(hits, 0, sizeof hits); seen_load(); }
             else if (r == -2) state = 4;
             continue;
         }
@@ -1390,7 +1460,9 @@ int main(void) {
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
         wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);
-        if (state == 1) { int r = fill(); if (r == 0) state = 2; else if (r < 0) state = 3; continue; }
+        if (state == 1) {   // the buffer comes with the game's next file load: until then everything else runs as usual (events,
+            int r = fill();  // values, focus; screens and pages check the buffer themselves), not just the model and grid steps
+            if (r == 0) state = 2; else if (r < 0) { state = 3; continue; } }
         for (int i = 0; i < (int)rdw(NTAB) && i < NFILES + 1; i++) {
             uint32_t h = rdw(TAB + 0x40 * i + 0x30);
             if (h != hits[i]) {

@@ -42,6 +42,9 @@ gappend:
     je .fresh                    ; a fresh list: always
     cmp eax, [GDONE]
     je .gx                       ; ours already, unchanged
+    call oursonly                ; more than 14: only when everything after the game's 14 is ours (another character's
+    jne .gx                      ; phone can list other apps there: never overwrite one of the game's own)
+    mov eax, [GGEN]              ; (oursonly used eax)
 .fresh:
     mov [GDONE], eax
     test r13d, r13d
@@ -164,6 +167,37 @@ gcheck:                          ; -> rdx = list, rsi = data (ZF = 1) when the l
     ret
 .bad:
     or eax, 1
+    ret
+oursonly:                        ; ZF = 1 when every list slot from 14 to the count holds one of our boxes (GTAB)
+    mov r10d, GAME_APPS          ; rdx = list, rsi = data; uses rax, rcx, r8, r9, r10, r11, r12
+.onext:
+    cmp r10d, [rdx+0x10]
+    jae .oyes
+    cmp r10d, [rsi+8]
+    jae .ono                     ; (past the array: not a list we know)
+    mov r11, [rsi+0x28+r10*8]
+    xor r8d, r8d
+.ok:
+    mov r9, r8
+    shl r9, 4
+    mov rax, [GTAB+r9+8]
+    mov rcx, [GBTY]
+    call hobj
+    jne .ok2
+    cmp r12, r11
+    je .ofound
+.ok2:
+    inc r8d
+    cmp r8d, 8
+    jb .ok
+.ono:
+    or eax, 1
+    ret
+.ofound:
+    inc r10d
+    jmp .onext
+.oyes:
+    xor eax, eax
     ret
 hobj:                            ; rax = handle entry, rcx = type -> r12 = live object of that type (ZF = 1)
     test rax, rax

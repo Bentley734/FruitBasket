@@ -7,8 +7,8 @@ SITE equ 0x25ca33c           ; mov byte [rbp-0x2a5], 1 (7 bytes)
 WCNT equ 0xE7C2510           ; u32 walker hits (moved out of the event ring, which spans 0x840..0xc40)
 WIDX equ 0xE7C2518           ; u32 next entry
 WENT equ 0xE7C2C40           ; 16 x 32 bytes {obj, slot, hash, offset}
-ORG 0x936b200
-    mov byte [rbp-0x2a5], 1
+%include "spring.inc"       ; entered from SB_WK (its tail runs the site's mov byte [rbp-0x2a5], 1): done -> the tail
+ORG WK_BODY
     lock inc dword [WCNT]
     cmp r14d, 0xb0eb3848         ; _widgetSubheaderRawText (string format probe)
     je .log
@@ -18,7 +18,7 @@ ORG 0x936b200
     ; 16-entry ring on the phone's first open and pushed the hint-widget hit out before the host read it)
     cmp r14d, 0x5bb4c195         ; UiHomeScreenApp._homeScreenDynamicAppList (the app grid's list)
     je .log
-    jmp SITE+7
+    jmp SB_WK+SB_TAIL
 .log:
     push rax
     push rcx
@@ -35,4 +35,4 @@ ORG 0x936b200
     mov [rax+24], rcx
     pop rcx
     pop rax
-    jmp SITE+7
+    jmp SB_WK+SB_TAIL

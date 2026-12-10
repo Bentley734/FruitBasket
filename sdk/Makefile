@@ -43,7 +43,7 @@ check:
 	@test -n "$(GTA6_UI_DIR)" || { echo "set GTA6_UI_DIR to the extracted UI files"; exit 1; }
 	python3 -c 'import sys; sys.path.insert(0, "layout"); from phonekit import framework; framework.check(sys.argv[1])' $(B)
 
-$(B)/caves.h: $(wildcard $(RT)/*.asm) $(RT)/mkcaves.py
+$(B)/caves.h: $(wildcard $(RT)/*.asm) $(RT)/spring.inc $(RT)/host.c $(RT)/mkcaves.py
 	python3 $(RT)/mkcaves.py $(B)
 
 PS5 ?=

@@ -23,7 +23,8 @@ TAB    equ CTL+0x40         ; entries 0x40 (host.c tab_entry):
 ;   +0x24 u32 the original's size  +0x28 u32 waits that timed out  +0x30 u32 hits  +0x38 u64 the original
 LIDX   equ CTL+0x540        ; u32 loads recorded (diagnostics: which file each load is)
 LRING  equ CTL+0x550        ; 8 x 0x20 {u32 size, u32 0, head[16], tail[8]} (entry = LIDX & 7)
-ORG 0x936ac40
+%include "spring.inc"       ; entered from SB_LOAD: done -> its tail
+ORG LOAD_BODY
     push rax
     push rcx
     push r8
@@ -176,7 +177,4 @@ ORG 0x936ac40
     pop r8
     pop rcx
     pop rax
-    push rbp
-    mov rbp, rsp
-    push r15
-    jmp SITE+6
+    jmp SB_LOAD+SB_TAIL
