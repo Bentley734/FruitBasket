@@ -158,6 +158,9 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 | `0xee0–0xf00` | springboards: SBIN, SBEN (4 × u32 each: nt, load, ev, wk) |
 | `0xf00–0x1080` | notices, model requests |
 
+A 0.2.0 host keeps 0x3d0–0x420 across a layout reset. An older host taking over in the same game session keeps only
+0x3d0–0x400 and zeroes PhoneExt's and PhoneExt2's GC root slots: going back to an older phoned needs a game restart.
+
 Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
 springboards `0x936b0c0`, WK `0x936b200`. The host only writes a cave whose area is free or already holds our code.
 

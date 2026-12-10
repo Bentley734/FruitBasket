@@ -194,7 +194,10 @@ static void rx(void) {
         if (m.h.type == PH_ACK && n >= (ssize_t)PH_ACK_V3) {
             uint32_t caps = n >= (ssize_t)sizeof m.a ? m.a.caps : 0;   // (an older host: none)
             if (!g_capsknown || caps != g_caps) { L("host caps %x", caps); g_caps = caps; g_capsknown = 1; }
-            if (APP_REQ_HOST >= 0) phone_require(APP_REQ_HOST, !!(caps & PH_CAP_EXT));
+            if (APP_REQ_HOST >= 0) {   // (the app starts on its Needs screen: its own needs PhoneExt, which an older host lacks)
+                phone_require(APP_REQ_HOST, !!(caps & PH_CAP_EXT));
+                if (!g_unmet && g_needs) { g_needs = 0; L("the host has FruitBasket 0.2.0's limits"); screen_tick(phone_now()); continue; }   // (at once: re-registers with the app's screen)
+            }
             if (!g_reg) { L("registered with the host: app id %x", m.a.app_id); send_values(1); }
             g_reg = 1; g_acked = phone_now();
             if (m.a.live != g_live) L("%s", m.a.live ? "live: on the phone" : "not live (no phone yet)");
@@ -226,6 +229,8 @@ int main(void) {
     struct sockaddr_in me; memset(&me, 0, sizeof me); me.sin_family = AF_INET; me.sin_addr.s_addr = htonl(0x7f000001);
     if (g_sock < 0 || bind(g_sock, (struct sockaddr *)&me, sizeof me)) { L("no socket"); return 1; }
     memset(&g_host, 0, sizeof g_host); g_host.sin_family = AF_INET; g_host.sin_port = htons(PH_PORT); g_host.sin_addr.s_addr = htonl(0x7f000001);
+    if (APP_REQ_HOST >= 0) { g_unmet = 1u << APP_REQ_HOST; g_needs = 1; }   // until an ACK says the host has PH_CAP_EXT: never
+    screen_tick(phone_now());                                                // our screen on a host without PhoneExt / PAGE2
     app_init();
     double treg = 0, tping = 0, towner = 0, tvals = 0, ttick = 0;
     for (;;) {
