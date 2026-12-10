@@ -90,6 +90,16 @@ sends each one to the active app.
 At install, the host reads the title's content version from its `param.json` and a CRC-32C of 64 code bytes after
 each hook site (`SITES` in `host.c`). On a mismatch it logs one line and installs nothing.
 
+## Restarting phoned during a game
+
+A replacement host compares active LOAD, EV and WK cave bytes with its build before re-arming the phone.
+An EV or WK mismatch refuses the session. A fresh install also refuses to clear CTL if the FruitBasket event or
+walker hook is still active or the notify site has changed. Stopping a host that refused installation leaves the hooks in place.
+
+NT and G form one version pair. If either active image differs, app models stay off until the game restarts.
+Request flags describe individual operations. A game thread can still be returning through old code after publishing
+a result. Stopping phoned or waiting a fixed number of frames gives no completion acknowledgement from that thread.
+
 ## CTL map
 
 The control block is at `0xE7C2000` (free bss), shared by the host and the caves.
@@ -141,7 +151,7 @@ it, recheck:
 - Hide with `Visible`, not alpha: an element at alpha 0 keeps the focus and the input.
 - A disabled navigable keeps the focus.
 - `setFocus` acts on a change of its index, and only takes the focus if its navigable has it or nothing has.
-- Changing `nt.asm` needs phoned stopped first (`phoned/stop`): a running copy won't replace another notify cave.
+- Restart the game to load a changed NT or G image.
 - Reboot after a game crash before sending payloads: one left over from the crashed game attached to the next.
   phoned enforces it: when a game it hooked leaves a dump (`/user/devlog/system/sce_coredumps.0/PPSA38500_<epoch>`,
   there from the crash until ~3 s after the process ends, so polled while the game runs), it hooks nothing and starts

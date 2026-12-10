@@ -98,6 +98,8 @@ static const uint8_t NORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56}
 #define WIDX  (CTL + 0x518)
 #define TDST  (CTL + 0x520)   // 4 x u32 object << 16 | offset
 #define GREQ  (CTL + 0x700)
+#define INSIDE (CTL + 0xedc)  // u32 threads inside the notify cave (nt.asm): hot update waits for 0
+#define NCREQ (CTL + 0xe40)   // u32 native call (nt.asm): 1 = call, 2 busy, 3 done; block NCREQ..+0x9c, args 16 x u64 at CTL + 0x650 (apps write it)
 #define GCNT  (CTL + 0x704)
 #define GOBJ  (CTL + 0x708)
 #define GLTY  (CTL + 0x720)
@@ -229,9 +231,8 @@ static void jmp_at(uint8_t j[8], const uint8_t orig[8], uint64_t site, uint64_t 
 }
 
 // ---- hooks: walker + notify (installed after the load/event hooks) ----
-static void install_wk(void) {
-    uint8_t s[8], j[8], c[0xc0], cur[0x80]; int n = hexb(WK_HEX, c, sizeof c); jmp_at(j, WORIG, WSITE, WCAVE, 2);
-    if (n < 0) { L("walker cave too big"); return; }
+static void install_wk(uint8_t j[8], uint8_t *c, int n) {
+    uint8_t s[8], cur[0x80];
     if (prw(WSITE, s, 8, 0)) { L("walker site unreadable"); return; }
     if (!memcmp(s, j, 8)) { L("walker hook present"); return; }
     if (memcmp(s, WORIG, 8)) { L("walker site not original"); return; }
@@ -240,20 +241,30 @@ static void install_wk(void) {
     L("walker hook in");
 }
 static int g_nt;   // notify + grid caves are this build's: models and grid entry available
+static void unhook(uint64_t site, const uint8_t orig[8], uint64_t cave, int nops);
 static void install_nt(void) {
     uint8_t s[8], j[8], c[0x770], cur[0x770], gc[0x640], gcur[0x640];
     int n = hexb(NT_HEX, c, sizeof c), gn = hexb(G_HEX, gc, sizeof gc); jmp_at(j, NORIG, NSITE, NCAVE, 1); g_nt = 0;
     if (n < 0 || gn < 0) { L("notify/grid cave too big for its area"); return; }
     if (prw(NSITE, s, 8, 0)) { L("notify site unreadable"); return; }
     if (!memcmp(s, j, 8)) {        // adopted: only if the code in the game is exactly this build's (never patch live code)
-        if (prw(NCAVE, cur, n, 0) || memcmp(cur, c, n) || prw(GCAVE, gcur, gn, 0) || memcmp(gcur, gc, gn)) {
-            L("notify hook present with other code: app models off until the game restarts (or send 'stop' first)"); return; }
-        g_nt = 1; L("notify hook present (same code)"); return; }
+        if (prw(NCAVE, cur, n, 0)) { L("notify cave unreadable"); return; }
+        if (!memcmp(cur, c, n) && !prw(GCAVE, gcur, gn, 0) && !memcmp(gcur, gc, gn)) { g_nt = 1; L("notify hook present (same code)"); return; }
+        if (memcmp(cur, "\xF0\xFF\x04\x25", 4)) {   // an older cave without the counter: never rewrite live code
+            L("notify hook present with other code (no thread counter): app models off until the game restarts"); return; }
+        // hot update: unhook (the site back to the game's bytes, as on stop), wait until no thread is inside the old
+        // cave (INSIDE 0 for 0.5 s; G only runs from inside NT), then write the new code in place and hook again
+        unhook(NSITE, NORIG, NCAVE, 1);
+        int quiet = 0;
+        for (int i = 0; i < 250 && quiet < 25; i++) { usleep(20000); uint32_t in = 0; prw(INSIDE, &in, 4, 0); quiet = in ? 0 : quiet + 1; }
+        if (quiet < 25) { L("notify hot update: threads still inside the old cave after 5 s: left unhooked, models off until the game restarts"); return; }
+        if (prw(GCAVE, gc, gn, 1) || prw(NCAVE, c, n, 1) || prw(NSITE, j, 8, 1)) { L("notify hot update: write failed (left unhooked)"); return; }
+        g_nt = 1; L("notify hook updated in place (hot)"); return; }
     if (memcmp(s, NORIG, 8)) { L("notify site not original: no models"); return; }
     // free, or an earlier build of our caves (unreferenced: the site is original)
-    if (prw(NCAVE, cur, n, 0) || !(allz(cur, n) || !memcmp(cur, "\x50\x51\x48\x8b\x07", 5) || !memcmp(cur, "\x83\x3c\x25", 3))) { L("notify cave area not free"); return; }
+    if (prw(NCAVE, cur, n, 0) || !(allz(cur, n) || !memcmp(cur, "\x50\x51\x48\x8b\x07", 5) || !memcmp(cur, "\x83\x3c\x25", 3) || !memcmp(cur, "\xF0\xFF\x04\x25", 4))) { L("notify cave area not free"); return; }
     if (prw(GCAVE, gcur, gn, 0) || !(allz(gcur, gn) || !memcmp(gcur, "\x48\x83\xec\x08", 4))) { L("grid cave area not free"); return; }
-    if (w32(GREQ, 0)) return;                                       // grid entry off until the runtime arms it
+    if (w32(GREQ, 0) || w32(NCREQ, 0) || w32(INSIDE, 0)) return;                      // grid entry off until the runtime arms it; no stale call
     if (prw(GCAVE, gc, gn, 1) || prw(NCAVE, c, n, 1) || prw(NSITE, j, 8, 1)) { L("notify hook write failed"); return; }
     g_nt = 1; L("notify hook in");
 }
@@ -327,11 +338,24 @@ static int game_build_ok(void) {   // 1 ok, 0 another build, -1 code not readabl
 }
 static int install(void) {   // into one game session; 0 = hooks in (or adopted), -1 = retry, -2 = refused this session
     { int ok = game_build_ok(); if (ok < 0) return -1; if (!ok) return -2; }
-    uint8_t sa[8], sb[8], ja[8], jb[8], cave[LOAD_MAX], ecave[100], tab[0x40 * NFILES];
+    uint8_t sa[8], sb[8], sw[8], ja[8], jb[8], jw[8], cave[LOAD_MAX], ecave[100], wcave[0xc0], tab[0x40 * NFILES];
     int cn = hexb(LOAD_HEX, cave, sizeof cave), en = hexb(EV_HEX, ecave, sizeof ecave);
+    int wn = hexb(WK_HEX, wcave, sizeof wcave);
     if (cn < 0 || en < 0) { L("load/event cave too big"); return -2; }
+    if (wn < 0) { L("walker cave too big"); return -2; }
     jmp_at(ja, ORIG, SITE, CAVE, 1); jmp_at(jb, EORIG, ESITE, ECAVE, 1);
-    if (prw(SITE, sa, 8, 0) || prw(ESITE, sb, 8, 0)) return -1;              // code not paged in yet
+    jmp_at(jw, WORIG, WSITE, WCAVE, 2);
+    if (prw(SITE, sa, 8, 0) || prw(ESITE, sb, 8, 0) || prw(WSITE, sw, 8, 0)) return -1;
+    if (!memcmp(sb, jb, 8)) {
+        uint8_t active[sizeof ecave];
+        if (prw(ECAVE, active, en, 0)) return -1;
+        if (memcmp(active, ecave, en)) { L("event hook present with other code: restart the game"); return -2; }
+    }
+    if (!memcmp(sw, jw, 8)) {
+        uint8_t active[sizeof wcave];
+        if (prw(WCAVE, active, wn, 0)) return -1;
+        if (memcmp(active, wcave, wn)) { L("walker hook present with other code: restart the game"); return -2; }
+    }
     file_table(tab); apps_unplace();
     if (!memcmp(sa, ja, 8)) {                                                // an earlier run in this session
         uint8_t now_[LOAD_MAX]; if (prw(CAVE, now_, cn, 0) || memcmp(now_, cave, cn)) { L("load hook present with other code (an older phoned): restart the game"); return -2; }
@@ -344,10 +368,15 @@ static int install(void) {   // into one game session; 0 = hooks in (or adopted)
             if (w32(GREQ, 0) || w32(GN, 0) || w32(AREQ, 0) || w64(AENT, 0) || w64(AENT2, 0) || w64(MENT, 0) || w64(MENT + 8, 0) || w64(MENT4, 0) || w32(APPID, HOST_ID)) return -1;
             L("took over from app %x: its models and grid entry are dropped", prev); }
         w32(GREQ, 0); w32(GN, 0);
-        install_wk(); install_nt();
+        install_wk(jw, wcave, wn); install_nt();
         return 0;
     }
     if (memcmp(sa, ORIG, 8)) { L("load site not original: off"); return -2; }
+    uint8_t sn[8];
+    if (prw(NSITE, sn, 8, 0)) return -1;
+    if (!memcmp(sb, jb, 8) || !memcmp(sw, jw, 8) || memcmp(sn, NORIG, 8)) {
+        L("partial hook install: restart the game before resetting the control block"); return -2;
+    }
     if (memcmp(sb, EORIG, 8) && memcmp(sb, jb, 8)) { L("event site not original: off"); return -2; }
     uint8_t cur[0x40 + LOAD_MAX];   // the load cave's area (+0x40 before it) must be free or hold this cave (site original: unreferenced)
     if (prw(CAVE - 0x40, cur, sizeof cur, 0) || !(allz(cur, sizeof cur) || (allz(cur, 0x40) && !memcmp(cur + 0x40, cave, cn)))) { L("load cave area not free: off"); return -2; }
@@ -362,7 +391,7 @@ static int install(void) {   // into one game session; 0 = hooks in (or adopted)
     if (prw(CAVE, cave, cn, 1) || prw(ECAVE, ecave, en, 1)) { L("cave write failed"); return -1; }
     int e = prw(SITE, ja, 8, 1); if (memcmp(sb, jb, 8)) e |= prw(ESITE, jb, 8, 1);
     L("hooks in (rc %d): %d framework files, %u bytes to allocate", e, NFILES, TOTAL + APPAREA);
-    if (!e) { install_wk(); install_nt(); }
+    if (!e) { install_wk(jw, wcave, wn); install_nt(); }
     return e ? -1 : 0;
 }
 static int fill(void) {          // BUF comes from the game's operator new on the next file load
@@ -1354,10 +1383,10 @@ int main(void) {
         if (state == 0) {
             int r = install();
             if (r == 0) { state = 1; eseen = rdw(EIDX); wseen = 0; memset(hits, 0, sizeof hits); }
-            else if (r == -2) state = 3;
+            else if (r == -2) state = 4;
             continue;
         }
-        if (state >= 3) continue;   // (3: hooking failed; 4: not hooked, crash guard)
+        if (state >= 3) continue;   // 3: fill failed after install. 4: refused before install, leave hooks alone.
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
         wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);

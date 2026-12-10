@@ -57,7 +57,19 @@ HSLOT3 equ 0xE7C2750         ; {u32 handle, u32 owner} of our item (ASEL 2); HSL
 MENT  equ 0xE7C23D0          ; 2 x u64 handle-table entries of models 2, 3 (the card's)
 MSLOT equ 0xE7C23E0          ; 3 x {u32 handle, u32 owner} of models 2, 3, 4 (ASEL 4, 5, 6)
 MENT4 equ 0xE7C23F8          ; u64 handle-table entry of model 4 (the page model)
+; native call (an app's request, e.g. pedswap): the cave calls handler NCFN(ctx) on the script thread with NCARGC
+; 8-byte argument slots NCARGS; the result in NCRET. NCREQ: 1 = call (cave: 2 busy, 3 done). In the free gap after WENT.
+NCREQ  equ 0xE7C2E40         ; u32
+NCARGC equ 0xE7C2E44         ; u32
+NCFN   equ 0xE7C2E48         ; u64 handler
+NCRET  equ 0xE7C2E50         ; 3 x u64 (a vector: 3 slots)
+NCARGS equ 0xE7C2650         ; 16 x u64 (in the free gap after LRING, to 0xE7C26D0); 0xE7C2E68.. is unused
+NCCTX  equ 0xE7C2EA8         ; 0x30: {args, ret, u32 argc, u32 0, 3 x u64 0}
+NCDONE equ 0xE7C2ED8         ; u32 calls done
+INSIDE equ 0xE7C2EDC         ; u32 threads inside this cave (+1 on entry, -1 at .orig): a new host updates the code in
+                             ; place while the game runs once the site is unhooked and this stays 0 (host.c install_nt)
 ORG 0x9369b00
+    lock inc dword [INSIDE]      ; (first: the host recognises a counted cave by these bytes)
     push rax
     push rcx
     mov rax, [rdi]
@@ -77,6 +89,8 @@ ORG 0x9369b00
     jne .nog
     call gappend
 .nog:
+    cmp dword [NCREQ], 1
+    je .ncall
     cmp dword [AREQ], 1
     je .alloc
     cmp dword [AREQ], 5
@@ -90,6 +104,7 @@ ORG 0x9369b00
     cmp dword [NFLAG], 0
     jne .work
 .orig:
+    lock dec dword [INSIDE]
     push rbp
     mov rbp, rsp
     push r15
@@ -270,6 +285,27 @@ ORG 0x9369b00
     call restore
     jmp .orig
 
+.ncall:
+    call save
+    mov eax, 1
+    mov ecx, 2
+    lock cmpxchg dword [NCREQ], ecx
+    jnz .aout
+    mov qword [NCCTX], NCARGS
+    mov qword [NCCTX+8], NCRET
+    mov eax, [NCARGC]
+    mov [NCCTX+0x10], eax
+    xor eax, eax
+    mov [NCCTX+0x14], eax
+    mov [NCCTX+0x18], rax
+    mov [NCCTX+0x20], rax
+    mov [NCCTX+0x28], rax
+    mov edi, NCCTX
+    mov rax, [NCFN]
+    call rax
+    lock inc dword [NCDONE]
+    mov dword [NCREQ], 3
+    jmp .aout
 .afail:
     mov dword [AREQ], 4
 .aout:
