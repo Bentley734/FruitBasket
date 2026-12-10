@@ -14,13 +14,23 @@ MODELS = ['PhoneApp', 'PhoneAppUI']   # the host's model names (framework.MODELS
                                       # App() (e.g. STATE = INT(2) at the top of a layout) must not name a placeholder
 _FIELDS = [(0, '_widgetHeaderText'), (0, '_widgetSubheaderText'), (1, '_widgetHeaderText')]
 _TFIELDS = [(0, '_widgetHeaderRawText'), (0, '_widgetSubheaderRawText'), (1, '_widgetHeaderRawText')]
-def INT(i): m, f = _FIELDS[i]; return '%s.%s' % (MODELS[m], f)
+EXT = set()   # what this build uses that needs a FruitBasket 0.2 host (PH_CAP_EXT): App.build adds its requirement
+_XINT = ['PhoneExt._widgetSubheaderText', 'PhoneExt2._widgetHeaderText', 'PhoneExt2._widgetSubheaderText']   # ints 4..6 (host slots 11..13)
+_XTEXT = ['PhoneExt._widgetHeaderRawText', 'PhoneExt._widgetSubheaderRawText', 'PhoneExt2._widgetHeaderRawText', 'PhoneExt2._widgetSubheaderRawText']   # texts 6..9
+NINTS, NTEXTS = 7, 10
+def INT(i):                     # app ints 0..2 in the app's models; 3 = NAV2(); 4..6 in PhoneExt / PhoneExt2 (0.2 hosts)
+    assert 0 <= i < NINTS and i != 3, 'INT(%d): ints 0..2 and 4..6 (3 is NAV2())' % i
+    if i >= 4: EXT.add('int %d' % i); return _XINT[i - 4]
+    m, f = _FIELDS[i]; return '%s.%s' % (MODELS[m], f)
 def TEXT(i):                    # app texts 0..2 in the app's models; 3 in the card UI model's spare subheader (host slot 7)
+    assert 0 <= i < NTEXTS, 'TEXT(%d): texts 0..%d' % (i, NTEXTS - 1)
     if i == 3: return 'PhoneCardUI._widgetSubheaderRawText'   # (framework.CARD_MODELS[1])
     if i in (4, 5): return 'PhoneNav._widget%sRawText' % ('Header' if i == 4 else 'Subheader')   # (host slots 8, 9)
+    if i >= 6: EXT.add('text %d' % i); return _XTEXT[i - 6]   # (host slots 10..13)
     m, f = _TFIELDS[i]; return '%s.%s' % (MODELS[m], f)
 def NAME(): return '%s._widgetSubheaderRawText' % MODELS[1]   # the focused app's name (runtime)
 def PAGE(): return 'PhoneNav._widgetHeaderText'    # the active app's page index (single-screen apps: the host sets it)
+def PAGE2(): return 'PhoneExt._widgetHeaderText'    # the page again (0.2 hosts): the build moves PAGE() bindings past 32 here
 def NAV2(): return 'PhoneNav._widgetSubheaderText'   # a spare int of the active app (phone_int(PHONE_NAV2, v)): multi-page apps only
 def FPAGE(): return 'PhoneNav._widgetSubheaderText'  # single-screen apps: the page again, written by the host once it's shown (focus)
 def FOCUS(): return '%s._widgetSubheaderText' % MODELS[1]   # 1 while the app's grid entry has focus (runtime)
@@ -238,13 +248,16 @@ def bind_if(member, path, value, op=None):
 # Each page is its own screen file. page_link(n) on an element: focusing it posts PAGE_<n> (the host then puts page n's
 # file in place), Cross follows the launcher link (framework PAGE_LINK) to page n's loader, a sibling of page 0.
 NPAGES, ABOUT = 8, 7
+VPAGES = 16        # single-screen apps: pages 0..15 (8 and up need a 0.2 host: App.build adds its requirement)
 PAGE_LINK, HOME_LINK = 'app_page_', 'app_home'   # launcher links: to page <i> (PAGE_LINK + i), to page 0
 UP = 'PAGE_UP'     # App(parents={page: UP}): Circle goes back to the tab the page was opened from (single screen)
 SINGLE = False     # App(single=True) while it builds: page_link posts PAGE_<n> on Cross, no loads
 PAGE_MAP = {}      # page number -> index in the app's screen files (App.build sets it; the host's PAGE_<i> is the index)
 def goto(n):
     """Hash parameter of the host's 'next screen = page n' focus event."""
-    assert 0 <= n < NPAGES; return 'PAGE_%d' % PAGE_MAP.get(n, n)
+    assert 0 <= n < VPAGES; i = PAGE_MAP.get(n, n)
+    if i >= NPAGES: EXT.add('page %d' % n)
+    return 'PAGE_%d' % i
 def selectable(hash_param):
     """Behavior: Cross posts CELLPHONE script event hash_param (an app event name via event())."""
     return ITEM('uiScreenSelectableBehavior', V('Name', 'selectable'), V('Flags', 'OP_TRIGGER_FLAGS_ON_SELECT'),

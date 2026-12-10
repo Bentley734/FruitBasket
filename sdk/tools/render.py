@@ -607,6 +607,7 @@ def main():
         k, _, v = kv.partition('=')
         try: values[k.strip()] = int(v)
         except ValueError: sys.exit('--int %s: %r is not an int' % (kv, v))
+    if 'PhoneNav._widgetHeaderText' in values: values.setdefault('PhoneExt._widgetHeaderText', values['PhoneNav._widgetHeaderText'])   # (ui.PAGE2: the page again)
 
     root, src = load_tree(args)
     focusables = [e for e in root.walk() if e.focusable]

@@ -6,9 +6,10 @@
 // apps at any time (several at once); a stopped app leaves the grid at the next phone open.
 //
 // Values the screen can show (bind them in layout.py with ui.INT(i) / ui.TEXT(i)):
-//   ints  0..2  (int32)                       e.g. a progress value, a 0/1 flag for an icon's alpha or visibility
-//   texts 0..3  (UTF-8, up to 511 bytes)       e.g. labels, or a list ("~n~" between lines); longer text is cut at a
-//                                             character boundary
+//   ints  0..2, 4..6  (int32)                 e.g. a progress value, a 0/1 flag for an icon's alpha or visibility
+//   texts 0..9  (UTF-8, up to 511 bytes)       e.g. labels, or a list ("~n~" between lines); longer text is cut at a
+//                                             character boundary (text 3: the card's, short)
+//   ints 4..6 and texts 6..9 need FruitBasket 0.2 (the build adds that requirement when the layout binds them)
 // Set them any time (also before the host is running): the client keeps the latest values and sends them.
 // (The models are shared by all apps: the host shows the values of the app whose grid entry has focus.)
 #pragma once
@@ -25,10 +26,14 @@ enum { PHONE_EV_CARD_PREV = 0xF0, PHONE_EV_CARD_PLAYPAUSE, PHONE_EV_CARD_NEXT };
 #define PHONE_EV_IS_LEFT(ev) ((ev) >= 0x80 && (ev) < 0xE0)   // Right / Cross give plain i   // event: page n (0 = the first screen) was put on screen (e.g. fill its list)
 
 // ---- provided by the client ----
-#define PHONE_INTS  4
-#define PHONE_TEXTS 6
-void phone_int(int i, int32_t v);          // set int i (0..3; 3 = ui.NAV2)
-void phone_text(int i, const char *utf8);  // set text i (0..5), up to 511 bytes ("~n~" = line break)
+#define PHONE_INTS  7
+#define PHONE_TEXTS 10
+void phone_int(int i, int32_t v);          // set int i (0..6; 3 = ui.NAV2)
+void phone_text(int i, const char *utf8);  // set text i (0..9), up to 511 bytes ("~n~" = line break)
+void phone_page(int n);                    // single-screen apps: show page n (its index: page 0, then the others in
+                                           // number order, as PHONE_EV_PAGE counts) while the app is on screen; the
+                                           // app gets PHONE_EV_PAGE(n) as for any page change. FruitBasket 0.2 (older: ignored)
+uint32_t phone_host_caps(void);            // the host's PH_CAP_* (proto.h): PH_CAP_EXT = FruitBasket 0.2's limits; 0 = older
 int phone_open_url(const char *url);      // the PS5's web browser on url (the game keeps running behind it); 0: ok
 int phone_picture(int i, const void *bc7, uint32_t size);   // replace picture i (a layout.py slot: PIC_<NAME>) with these
                                            // pixels (BC7, its exact size); NULL = back to the built-in image. -1: bad size

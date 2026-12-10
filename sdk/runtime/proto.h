@@ -4,8 +4,9 @@
 // (or that sent BYE) is removed. A RESET asks the app to register again (e.g. the host restarted).
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 
-#define FB_VERSION  "0.1.1"
+#define FB_VERSION  "0.2.0"
 #ifndef FB_ROOT
 #define FB_ROOT     "/data/fruitbasket"
 #endif
@@ -15,20 +16,26 @@
 #define PH_VER      3
 #define PH_TIMEOUT  4.0
 #define PH_MAXAPPS  8
-#define PH_MAXEV    32
+#define PH_MAXEV    32         // events in the registration's first list (every host)
+#define PH_MAXEV_ALL 0x60      // with its extension (PH_CAP_EXT hosts): 96, app events are < 0x60 (PH_EV_LEFT | i below 0xE0)
 #define PH_CHUNK    4096
-#define PH_INTS     4          // per app: 0..2 in its models (with the grid focus flag), 3 in PhoneNav (ui.NAV2)
-#define PH_TEXTS    6          // per app: 0..2 in the app models (the host's has one more: the focused app's name),
-                                // 3 in the card UI model's spare subheader (host slot 7; the card uses 4..6), 4..5 in PhoneNav (8, 9)
+#define PH_INTS     7          // per app: 0..2 in its models (with the grid focus flag), 3 in PhoneNav (ui.NAV2), 4..6 in
+                                // PhoneExt / PhoneExt2 (PH_CAP_EXT hosts; host slots 11..13: slot 10 is the page again)
+#define PH_TEXTS    10         // per app: 0..2 in the app models (the host's has one more: the focused app's name),
+                                // 3 in the card UI model's spare subheader (host slot 7; the card uses 4..6), 4..5 in PhoneNav (8, 9),
+                                // 6..9 in PhoneExt / PhoneExt2 (PH_CAP_EXT hosts; host slots 10..13)
 #define PH_TEXTLEN  0x200      // with the NUL; a text of 0x80 bytes or more goes to the game alone (host: TXT)
 #define PH_MAXPICS  24         // pictures per app (picture.py): BC7 pixels the host paints into borrowed game textures
 #define PH_PICMAX   (256 * 1024)
 #define PH_I_CARD_HOTKEY 0x40  // INT message index: v = 1: Triangle on the home screen opens this (the card) app
 #define PH_I_CARD_SHOW   0x41  // INT message index: v = 0: the app's home screen card (App(card=True)) is hidden
+#define PH_I_PAGE        0x42  // INT message index: v = the page to show (single-screen apps, while on screen; PH_CAP_EXT hosts)
 #define PH_EV_LEFT  0x80       // | i: app event i from Left (ui.adjustable rows; Right / Cross send i); app events < 0x60
 #define PH_EV_PAGE  0xE0       // + n: page n of the app was put on screen (host -> app event)
 #define PH_EV_CARD  0xF0       // the card's transport buttons: + 0 prev, 1 play/pause, 2 next (events of the card app)
 #define PH_MAXPAGES 8          // screens per app (pages: tabs, About); the screen file is their concatenation
+#define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
+#define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
 
 enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET };                         // host -> app
@@ -36,7 +43,9 @@ enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC,   // app ->
 struct ph_hdr { uint8_t type, ver; uint16_t len; uint32_t token; char slug[24]; };   // token: this run of the app
 struct ph_reg { struct ph_hdr h; char name[48]; uint8_t glyph, nev, card, card_art; uint32_t screen_size; uint32_t ev[PH_MAXEV];
                 uint8_t npics, pad[3]; uint32_t build; uint64_t pic_key[PH_MAXPICS]; uint32_t pic_size[PH_MAXPICS]; uint16_t pic_w[PH_MAXPICS], pic_h[PH_MAXPICS]; uint8_t pic_fmt[PH_MAXPICS];
-                uint8_t npages, tabs, flags, pad2; uint32_t page_size[PH_MAXPAGES]; };   // tabs: L1 / R1 cycle pages 0..tabs-1 (App tab_hotkey; 0: none)
+                uint8_t npages, tabs, flags, pad2; uint32_t page_size[PH_MAXPAGES];   // tabs: L1 / R1 cycle pages 0..tabs-1 (App tab_hotkey; 0: none)
+                uint8_t nev_ext, pad3[3]; uint32_t ev_ext[PH_MAXEV_ALL - PH_MAXEV]; };   // events 32..: appended (an older host reads the part before)
+#define PH_REG_V3 offsetof(struct ph_reg, nev_ext)   // the registration without the extension (older clients)
 // build: a hash of the app's default screen (its variants share it; 0 = not tracked). The game keeps the first
 // screen of a name it showed for the session: a different build of it later made the game exit (0x8b)
 #define PH_REG_SINGLE 1        // flags: one screen; its pages are panels shown by the host's page value (int 8, PhoneNav)
@@ -49,5 +58,7 @@ struct ph_scr { struct ph_hdr h; uint32_t off, n; uint8_t data[PH_CHUNK]; };
 struct ph_int { struct ph_hdr h; uint8_t i, pad[3]; int32_t v; };
 struct ph_text { struct ph_hdr h; uint8_t i, pad[3]; char s[PH_TEXTLEN]; };
 struct ph_pic { struct ph_hdr h; uint8_t idx, gen, pad[2]; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
-struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics; };   // pics: bit i = picture i arrived
+struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics;   // pics: bit i = picture i arrived
+                uint32_t caps; };   // PH_CAP_*: appended (an older host's ack ends before it: caps 0)
+#define PH_ACK_V3 offsetof(struct ph_ack, caps)
 struct ph_event { struct ph_hdr h; uint8_t ev, pad[3]; };

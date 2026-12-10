@@ -61,6 +61,11 @@
 #define MSLOT (CTL + 0x3e0)   // 3 x {u32 handle, u32 owner} (ASEL 4, 5, 6)
 #define MODEL4 "PhoneNav"              // the active app's page (single-screen apps: panels bound to it)
 #define MENT4 (CTL + 0x3f8)   // u64 handle entry of model 4
+#define MODEL5 "PhoneExt"              // more app values (PH_CAP_EXT): the page again (slot 10), app int 4, texts 6, 7
+#define MODEL6 "PhoneExt2"             // app ints 5, 6, texts 8, 9
+#define MENT5 (CTL + 0x400)   // 2 x u64 handle entries of models 5, 6 (MENT4 + 8 * (k - 4))
+#define MSLOT5 (CTL + 0x410)  // 2 x {u32 handle, u32 owner} of models 5, 6 (ASEL 7, 8)
+#define NMODEL 7
 #define LOAD_MAX 0x3c0                // the load cave's room (the event cave is 0x400 after it)
 #define APPAREA (4u << 20)            // buffer room for app screens (append-only: a screen the game parsed is never overwritten)
 _Static_assert(NFILES == 3, "framework files: launcher, home, tile");
@@ -314,7 +319,7 @@ static uint32_t session_new(void) { uint32_t v = (uint32_t)(phone_now() * 1000.0
 struct app {
     int used, ready;                       // ready: the whole screen file arrived
     char slug[24], name[48]; uint32_t token; struct sockaddr_in addr; double heard;
-    uint8_t glyph, nev, card, card_art, card_hotkey, card_off; uint32_t ev[PH_MAXEV], id;
+    uint8_t glyph, nev, card, card_art, card_hotkey, card_off; uint32_t ev[PH_MAXEV_ALL], id;   // nev: with the extension
     uint32_t ssize, sgot; uint8_t *screen, *got;   // screen files (pages, concatenated) + which chunks arrived
     int npages, tabs, single; uint32_t poff[PH_MAXPAGES], psz[PH_MAXPAGES];
     uint64_t soff; uint64_t sbuf;          // where its screen is in the game's buffer (sbuf = that buffer)
@@ -375,7 +380,7 @@ static int game_build_ok(void) {   // 1 ok, 0 another build, -1 code not readabl
     return 1;
 }
 static int ctl_reset(uint32_t session) {   // zeroed but for the springboard cells and our registered models (root names can't be registered twice per session)
-    static uint8_t z[CTL_N], keep[0x100], keep2[0x30]; int kept = 0;
+    static uint8_t z[CTL_N], keep[0x100], keep2[0x50]; int kept = 0;
     if (!dr(CTL + 0xf80, keep, sizeof keep) && *(uint32_t *)keep == 9 && *(uint64_t *)(keep + 0x58) && rdw(APPID) == HOST_ID) kept = 1;
     if (kept) dr(MENT, keep2, sizeof keep2);
     // (never SBIN / SBEN: a thread between its count in and out would leave SBIN wrapped)
@@ -407,7 +412,7 @@ static int adopt(void) {   // every site jumps to our springboards: an earlier p
     if (w32(NTAB, 0) || w32(READY, 0) || w32(ALLOC, TOTAL + APPAREA) || w64(BUF, 0) || w32(CLAIM, 0) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES)) { L("re-arm failed"); return -1; }
     uint32_t prev = rdw(APPID);
     if (prev != HOST_ID) {        // an older single-app runtime ran in this session: drop its models and grid entry
-        if (w32(GREQ, 0) || w32(GN, 0) || w32(AREQ, 0) || w64(AENT, 0) || w64(AENT2, 0) || w64(MENT, 0) || w64(MENT + 8, 0) || w64(MENT4, 0) || w32(APPID, HOST_ID)) return -1;
+        if (w32(GREQ, 0) || w32(GN, 0) || w32(AREQ, 0) || w64(AENT, 0) || w64(AENT2, 0) || w64(MENT, 0) || w64(MENT + 8, 0) || w64(MENT4, 0) || w64(MENT5, 0) || w64(MENT5 + 8, 0) || w32(APPID, HOST_ID)) return -1;
         L("took over from app %x: its models and grid entry are dropped", prev); }
     w32(GREQ, 0); w32(GN, 0);
     if (!rdw(SESSION)) w32(SESSION, session_new());
@@ -585,13 +590,13 @@ static void edit_poll(void) {
 // app texts 0..2 = PhoneApp +0x10, PhoneApp +0x20, PhoneAppUI +0x10; text 3 (PhoneAppUI +0x20) = the focused app's name
 static uint64_t g_htype;
 static int g_mstate, g_mreg; static double g_mt;   // model 0: 0 idle, 1 class read, 2 alloc requested, 4 ready, 9 failed
-static int g_ust[5]; static double g_ut[5];   // models 1..4: 0 idle, 2 allocating, 4 ready, 9 failed
+static int g_ust[NMODEL]; static double g_ut[NMODEL];   // models 1..6: 0 idle, 2 allocating, 4 ready, 9 failed
 // A request the cave hasn't taken yet (AREQ still 1 or 5) is not a failure: the cave runs on the script thread, which
 // can be quiet for a while as the game starts (it was, for over 10 s: no apps that session). Failures before a model's
 // name is registered are retried (MRETRY times, MRETRY_S apart); after that a name can't be registered again.
 #define MRETRY 5
 #define MRETRY_S 5.0
-static int g_mlost; static int g_mretry, g_mcan, g_uretry[5], g_ucan[5], g_gretry; static double g_gfail;
+static int g_mlost; static int g_mretry, g_mcan, g_uretry[NMODEL], g_ucan[NMODEL], g_gretry; static double g_gfail;
 static int areq_idle(void) { uint32_t r = rdw(AREQ); return r != 1 && r != 2 && r != 5 && r != 8; }
 static void waiting(const char *what, double since, double t) {   // logged at 10 s, then every minute
     static double last; if (t - since > 10 && t - last > 60) { last = t; L("%s: still waiting for the game's script thread (%.0f s)", what, t - since); } }
@@ -647,11 +652,11 @@ static void model_tick(double t) {
     static double tc; if (g_mstate == 4 && t - tc > 1) { tc = t;
         if (!g_gbusy && !ent_ok(rq(AENT))) { L("model: object gone (the game reloaded the phone): making it again"); w64(AENT, 0); g_mstate = 9; g_mlost = 1; } }
 }
-static const char *const MNAME[5] = {MODEL0, MODEL1, MODEL2, MODEL3, MODEL4};
-static uint64_t ment(int k) { return k == 0 ? AENT : k == 1 ? AENT2 : k == 4 ? MENT4 : MENT + (k - 2) * 8; }   // handle-entry cell of model k
-static void ui_tick(double t) {            // models 1..3 (one at a time), once model 0 is registered
+static const char *const MNAME[NMODEL] = {MODEL0, MODEL1, MODEL2, MODEL3, MODEL4, MODEL5, MODEL6};
+static uint64_t ment(int k) { return k == 0 ? AENT : k == 1 ? AENT2 : k >= 4 ? MENT4 + (k - 4) * 8 : MENT + (k - 2) * 8; }   // handle-entry cell of model k
+static void ui_tick(double t) {            // models 1..6 (one at a time), once model 0 is registered
     if (g_gbusy || g_mstate != 4 || !g_mreg) return;
-    for (int k = 1; k < 5; k++) {
+    for (int k = 1; k < NMODEL; k++) {
         if (g_ust[k] == 9 && g_ucan[k] && g_uretry[k] < MRETRY && t - g_ut[k] > MRETRY_S && rdw(AREQ) == 9) {
             g_uretry[k]++; g_ucan[k] = 0; g_ust[k] = 0; L("model: %s retrying (%d of %d)", MNAME[k], g_uretry[k], MRETRY); }
         if (g_ust[k] == 4 || g_ust[k] == 9) continue;
@@ -659,7 +664,7 @@ static void ui_tick(double t) {            // models 1..3 (one at a time), once 
             if (rdw(APPID) == HOST_ID && ent_ok(rq(ment(k)))) { g_ust[k] = 4; sync_reset(); L("model: adopted %s", MNAME[k]); return; }
             if (rdw(AREQ) != 9 || rdw(WREQ) || rdw(TREQ)) return;
             uint64_t init[4] = {0, 0, 0, 0};
-            uint64_t slot = k == 1 ? AENT2 + 8 : MSLOT + (k - 2) * 8;   // (AENT2 + 8 = HSLOT2)
+            uint64_t slot = k == 1 ? AENT2 + 8 : k >= 5 ? MSLOT5 + (k - 5) * 8 : MSLOT + (k - 2) * 8;   // (AENT2 + 8 = HSLOT2)
             if (w64(ment(k), 0) || w64(slot, 0) || dw(AINIT, init, sizeof init) || w32(AZERO, 0x20) || w32(ANAME, joaat_cs(MNAME[k]))
                 || w32(ASEL, k == 1 ? 1 : k + 2)) return;
             w32(AREQ, 1); g_ust[k] = 2; g_ut[k] = t; return;
@@ -678,18 +683,20 @@ static void ui_tick(double t) {            // models 1..3 (one at a time), once 
         return;
     }
     static double tc; if (t - tc > 1) { tc = t;
-        for (int k = 1; k < 5; k++) if (g_ust[k] == 4 && !ent_ok(rq(ment(k)))) { L("model: %s gone", MNAME[k]); w64(ment(k), 0); g_ust[k] = 9; } }
+        for (int k = 1; k < NMODEL; k++) if (g_ust[k] == 4 && !ent_ok(rq(ment(k)))) { L("model: %s gone", MNAME[k]); w64(ment(k), 0); g_ust[k] = 9; } }
 }
 static int live(void) { return g_mstate == 4 && g_mreg && g_ust[1] == 4; }
 static int mready(int m) { return m < 2 ? live() : live() && g_ust[m] == 4; }
 
 // ---- the values: ints/texts 0..3 = PhoneApp, PhoneAppUI (the active app's + focus flag and name),
 //      4..7 = PhoneCard, PhoneCardUI (the card app's: progress, max, glyph + 1, art + 1 / title, subtitle, name, -);
-//      8 = PhoneNav (the active app's page: single-screen apps show the panel of that page).
+//      8, 9 = PhoneNav (the active app's page: single-screen apps show the panel of that page; the focus page);
+//      10..13 = PhoneExt, PhoneExt2 (int 10: the page again (ui.PAGE2: a second value to bind pages to, as the game
+//      takes 32 bindings per value); the rest: app ints 4..6, texts 6..9).
 //      value i is model i / 2 at offset (ints) 8 / 0x18, (texts) 0x10 / 0x20. Sent when the cave is idle.
-#define NV 10
+#define NV (2 * NMODEL)
 #define VMOD(i) ((i) >> 1)
-#define ISLOT(i) ((i) < 3 ? (i) : 9)   // app int i -> value slot (int 3: PhoneNav's second int)
+#define ISLOT(i) ((i) < 3 ? (i) : (i) == 3 ? 9 : (i) + 7)   // app int i -> value slot (int 3: PhoneNav's second int; 4..6: 11..13)
 #define TSLOT(i) ((i) < 3 ? (i) : (i) == 3 ? 7 : (i) + 4)   // app text i -> value slot (text 3: the card UI model's spare subheader)
 #define IOFF(i) ((i) & 1 ? 0x18 : 0x08)
 #define TOFF(i) ((i) & 1 ? 0x20 : 0x10)
@@ -708,8 +715,11 @@ static void values_sync(void) {
         static int next;                    // up to two models per request, the same game frame (round robin, so a
         int sel[2], cnt = 0, idx[2][2], ni[2];    // model written every frame never starves the others)
         uint64_t wl[2][4]; memset(wl, 0, sizeof wl);
-        for (int j = 0; j < 5 && cnt < 2; j++) { int m = (next + j) % 5;
-            if (!mready(m)) continue;
+        // the page (model 4) and its copy (model 5) in the same frame: a page shown by one and hidden by the other
+        // would flash for a frame
+        int pg = mready(4) && mready(5) && ((g_iset[8] && !g_isent[8]) || (g_iset[10] && !g_isent[10]));
+        for (int j = 0; j < NMODEL + 2 && cnt < 2; j++) { int m = pg ? (j == 0 ? 4 : j == 1 ? 5 : -1) : j < NMODEL ? (next + j) % NMODEL : -1;
+            if (m < 0 || !mready(m)) continue;
             int n = 0;
             for (int i = 2 * m; i < 2 * m + 2; i++) if (g_iset[i] && !g_isent[i]) {
                 wl[cnt][n * 2] = IOFF(i); wl[cnt][n * 2 + 1] = (uint64_t)(uint32_t)g_iv[i]; idx[cnt][n++] = i; }
@@ -719,7 +729,7 @@ static void values_sync(void) {
         if (cnt && !w32(WSEL, sel[0]) && !dw(WLIST, wl[0], sizeof wl[0]) &&
             (cnt < 2 || (!w32(WSEL2, sel[1]) && !dw(WLIST2, wl[1], sizeof wl[1]))) && !w32(WN2, cnt - 1) && !w32(WREQ, 1)) {
             for (int c = 0; c < cnt; c++) for (int k = 0; k < ni[c]; k++) g_isent[idx[c][k]] = 1;
-            next = (sel[cnt - 1] + 1) % 5;
+            if (!pg) next = (sel[cnt - 1] + 1) % NMODEL;
         }
     }
     if (!rdw(TREQ)) {                       // up to 4 short texts per request (4 TXT buffers of 0x80); a long one goes
@@ -867,6 +877,7 @@ static void wk_poll(uint32_t *seen) {
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
+    m.caps = PH_CAP_EXT;
     if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
@@ -1009,6 +1020,7 @@ static void app_drop(int k, const char *why) {
     if (g_tab3 >= 0 && g_tab3 / 16 == k) screen_switch(-1);
     g_gdirty = 1; card_update();
 }
+static void vpage_set(int n, const char *why);
 static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && !strncmp(A[k].slug, slug, 24)) return &A[k]; return NULL; }
 static void net_poll(double t) {
     union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
@@ -1018,14 +1030,16 @@ static void net_poll(double t) {
         if (n < (ssize_t)sizeof(struct ph_hdr) || m.h.ver != PH_VER) return;
         m.h.slug[sizeof m.h.slug - 1] = 0;
         struct app *a = app_find(m.h.slug);
-        if (m.h.type == PH_REG && n >= (ssize_t)sizeof(struct ph_reg)) {
+        if (m.h.type == PH_REG && n >= (ssize_t)PH_REG_V3) {
             if (a && a->token == m.h.token) { a->heard = t; a->addr = from; reply(a, &from, PH_ACK, a->slug, a->token); continue; }
             if (a) app_drop((int)(a - A), "re-registered");
             int k = 0; while (k < PH_MAXAPPS && A[k].used) k++;
             if (k == PH_MAXAPPS || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
             a = &A[k]; memset(a, 0, sizeof *a);
             a->used = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
-            a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; a->tagged = !!(m.r.flags & PH_REG_TAGGED); memcpy(a->ev, m.r.ev, sizeof a->ev);
+            a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; a->tagged = !!(m.r.flags & PH_REG_TAGGED); memcpy(a->ev, m.r.ev, sizeof m.r.ev);
+            if (n >= (ssize_t)sizeof(struct ph_reg) && m.r.nev == PH_MAXEV && m.r.nev_ext <= PH_MAXEV_ALL - PH_MAXEV) {   // events 32..
+                memcpy(a->ev + PH_MAXEV, m.r.ev_ext, m.r.nev_ext * 4); a->nev = PH_MAXEV + m.r.nev_ext; }
             a->id = 0x1000 + (uint32_t)a->glyph * 0x40 + (uint32_t)k;   // the framework tile shows glyph (id - 0x1000) / 0x40
             a->npages = m.r.npages >= 1 && m.r.npages <= PH_MAXPAGES ? m.r.npages : 1; a->single = m.r.flags & PH_REG_SINGLE; a->tabs = a->single ? m.r.tabs : m.r.tabs <= a->npages ? m.r.tabs : 0; { uint32_t o = 0;
                 for (int i = 0; i < a->npages; i++) { a->poff[i] = o; a->psz[i] = a->npages == 1 ? m.r.screen_size : m.r.page_size[i]; o += a->psz[i]; }
@@ -1061,6 +1075,8 @@ static void net_poll(double t) {
                                              a->card_hotkey = m.i.v != 0; card_update(); }
             else if (m.i.i == PH_I_CARD_SHOW) { if (a->card_off != !m.i.v) L("app %s: card %s", a->slug, m.i.v ? "shown" : "hidden");
                                              a->card_off = !m.i.v; card_update(); }
+            else if (m.i.i == PH_I_PAGE) {   // phone_page(): only the app on screen moves its own pages
+                if (g_active == (int)(a - A) && a->single && g_inapp && m.i.v >= 0 && m.i.v < PH_VPAGES) vpage_set(m.i.v, "app"); }
             else if (m.i.i < PH_INTS) { a->iv[m.i.i] = m.i.v; if (g_active == (int)(a - A) && !(a->single && ISLOT(m.i.i) == 9)) set_int(ISLOT(m.i.i), m.i.v); if (g_card == (int)(a - A)) card_update(); } break;
         case PH_TEXT: if (m.x.i < PH_TEXTS) { m.x.s[PH_TEXTLEN - 1] = 0; memcpy(a->tv[m.x.i], m.x.s, PH_TEXTLEN); if (g_active == (int)(a - A)) set_text(TSLOT(m.x.i), m.x.s);
                 if (g_card == (int)(a - A)) card_update(); } break;
@@ -1133,14 +1149,14 @@ static double g_ftime = -1; static int g_fphase;
 static void vpage_set(int n, const char *why) {
     if (g_active < 0) return;
     if (n < A[g_active].tabs) g_vtab = n;
-    set_int(8, n); g_ftime = phone_now() + FDELAY; g_fphase = 0;
+    set_int(8, n); set_int(10, n); g_ftime = phone_now() + FDELAY; g_fphase = 0;
     if (n != g_vpage) { g_vpage = n; L("page %d of %s (%s)", n, A[g_active].slug, why); send_event(&A[g_active], PH_EV_PAGE + n); }
 }
 // (written again even when our copy says 0: the field is the game's PhoneNav header value, which the game's own apps
 // change behind us - Hello World opened with its pages hidden, the shared header and credits shown)
 // The focus page (int 9, ui.FPAGE): written FDELAY after the page value, once the page is visible: a page's setFocus
 // (ui.focus_on_enter) bound to the page value itself ran before its page was shown and took nothing (the tab bar did)
-static void vpage_force(void) { g_iset[8] = 0; set_int(8, g_vpage); g_ftime = phone_now() + FDELAY; g_fphase = 0; }
+static void vpage_force(void) { g_iset[8] = g_iset[10] = 0; set_int(8, g_vpage); set_int(10, g_vpage); g_ftime = phone_now() + FDELAY; g_fphase = 0; }
 #define FPAGE_NONE 127   // (ui.focus_on_enter: every setFocus's index past its children)
 static void fpage_tick(double t) {   // two writes: FPAGE_NONE, then (once that one went out) the page
     if (g_ftime < 0 || t < g_ftime) return;
@@ -1160,7 +1176,7 @@ static void focus_tick(double t) {  // a held grid focus with no load after it: 
 static void on_event(uint32_t e4[4]) {
     // ui.page_link: focusing a tab / About posts PAGE_<n>: the next load of the app screen (Cross follows the reload link)
     // shows page n
-    for (int n = 0; n < NPAGES; n++) if (g_active >= 0 && (e4[1] == PAGE_HASH[n] || e4[2] == PAGE_HASH[n] || e4[3] == PAGE_HASH[n])) {
+    for (int n = 0; n < (g_active >= 0 && A[g_active].single ? NVPAGES : NPAGES); n++) if (g_active >= 0 && (e4[1] == PAGE_HASH[n] || e4[2] == PAGE_HASH[n] || e4[3] == PAGE_HASH[n])) {
         if (g_held) { g_held = 0; L("grid focus %08x before a page focus: ignored", g_hold4[2]); }
         if (A[g_active].single) { g_inapp = 1; vpage_set(n, "Cross / Circle"); return; }
         // (Home / this page: L1 / R1's next page stays armed; a page posted by Cross (ui open_page: a details page) comes

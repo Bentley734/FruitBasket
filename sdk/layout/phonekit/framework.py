@@ -304,7 +304,8 @@ def build(out):
     L.append('#define SB_NEEDLE %s   // app_sandbox_main: the app screens replace it' % _cstr(SB_NEEDLE))
     L.append('static const char *const PAGE_NEEDLE[%d] = {%s};   // page i: its spare game screen (PAGE_SCENES)'
              % (ui.NPAGES, ','.join('0' if n is None else _cstr(n) for n in PAGE_NEEDLES)))
-    L.append('#define NPAGES %d\nstatic const uint32_t PAGE_HASH[NPAGES] = {%s};   // ui.goto(n) events' % (ui.NPAGES, ','.join('0x%08xu' % joaat(('PAGE_%d' % n).lower()) for n in range(ui.NPAGES))))
+    L.append('#define NPAGES %d   // screens of a multi-screen app\n#define NVPAGES %d   // pages of a single-screen app' % (ui.NPAGES, ui.VPAGES))
+    L.append('static const uint32_t PAGE_HASH[NVPAGES] = {%s};   // ui.goto(n) events' % ','.join('0x%08xu' % joaat(('PAGE_%d' % n).lower()) for n in range(ui.VPAGES)))
     L.append('#define PAGE_UP_HASH 0x%08xu   // ui.UP: single-screen apps: back to the last tab' % joaat(ui.UP.lower()))
     L.append('#define NGLYPHS %d' % len(GLYPHS))
     L.append('#define CARD_FOCUS_HASH 0x%08xu' % joaat(CARD_FOCUS.lower()))

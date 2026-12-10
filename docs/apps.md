@@ -104,7 +104,8 @@ the SDK's GitHub page in the browser.
 
 ### Live values
 
-Each app has 3 ints and 6 texts. Bind them in the layout with `INT(i)` and `TEXT(i)`. Set them from C. Text 3 is
+Each app has 6 ints (0–2, 4–6) and 10 texts (0–9). Bind them in the layout with `INT(i)` and `TEXT(i)`. Set them from C.
+Ints 4–6 and texts 6–9 need FruitBasket 0.2.0 (see Limits). Text 3 is
 the card model's and the game cuts it short (a 90-byte text showed as "INCLUDE…"): put long texts in 0–2, 4 or 5; ints are shared by every binding on the screen (32 at most each).
 
 | binding | effect |
@@ -135,9 +136,11 @@ the rows. See FruityFish's `phone/layout.py` ([FruityFish](https://github.com/ha
 
 ### Pages
 
-Page 0 is `@app.screen`. Add up to 7 more with `@app.page(n)`. All pages are built into one screen and switched by a
+Page 0 is `@app.screen`. Add up to 15 more with `@app.page(n)` (more than 7: FruitBasket 0.2.0). All pages are built into one screen and switched by a
 value write (no load, no flash). `page_link(n)` opens page n, `parents={page: parent}` sets where Circle goes,
-`tab_hotkey=<tabs>` makes L1 / R1 switch tabs. A screen may bind any one value at most 32 times; the build checks.
+`tab_hotkey=<tabs>` makes L1 / R1 switch tabs. `phone_page(n)` in `app.c` shows page n (its index, as `PHONE_EV_PAGE`
+counts) while the app is on screen, e.g. a details page for the row just pressed. A screen may bind any one value at
+most 32 times; the build checks, and moves the page value's bindings past 32 to its copy (`ui.PAGE2()`).
 See [Pages, tabs and selection](pages.md). `apps/fruitbasket` has a full example: a tab bar, grouped cells, paged
 lists filled by `app.c`, a details page.
 
@@ -201,7 +204,11 @@ The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 ## Limits
 
 - 8 apps at a time
-- 3 ints and 6 texts per app (text 3 belongs to the card app only)
+- 6 ints and 10 texts per app (text 3 belongs to the card app only)
+- 96 events per app, 16 pages per single-screen app
+- ints 4–6, texts 6–9, events past 32, pages past 8 and `ui.PAGE2()` need FruitBasket 0.2.0. The build lists what
+  needs it and adds the requirement: on an older FruitBasket the app shows its Needs screen. `phone_page()` is
+  ignored there. `phone_host_caps()` says what the host has (`PH_CAP_EXT`)
 - 32 bindings per value in a screen (the game overflows past that)
 - one home-screen card
 - pictures replace borrowed game textures: 21 available

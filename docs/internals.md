@@ -64,14 +64,15 @@ on the real file, checks every needle is unique, and audits the programs' fragme
 
 The NT cave allocates five objects of the home screen's hint-widget class and registers them as binding roots:
 `PhoneApp` and `PhoneAppUI` (the active app's values), `PhoneCard` and `PhoneCardUI` (the card app's values) and
-`PhoneNav` (int 8 the page, int 9 the focus page, texts 4 and 5). The host writes values with the game's own RawText
+`PhoneNav` (int 8 the page, int 9 the focus page, texts 4 and 5), and since 0.2.0 `PhoneExt` (int 10 the page again,
+app int 4, texts 6 and 7) and `PhoneExt2` (app ints 5 and 6, texts 8 and 9). The host writes values with the game's own RawText
 builder, a GC write barrier and a field-changed notice, which makes the bindings refresh.
 
 The notice goes through the game's dispatcher (`0x2603f00`, keyed `{joaat("cellphone"), id}`), which gathers a
 value's listeners into a 32-entry array on the stack with no bound check: more than 32 bindings to one value crashed
 the game ~5 s after it changed (core dump: capacity 32, count 37).
 
-Page values (single-screen apps): `vpage_set` writes int 8, then 50 ms later int 9 twice (127, then the page): see
+Page values (single-screen apps): `vpage_set` writes int 8 and its copy int 10 (one frame), then 50 ms later int 9 twice (127, then the page): see
 [pages.md](pages.md). The page value is written again whenever an app's screen comes up: it is shared by all apps.
 
 ## Grid
@@ -145,7 +146,8 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 | `0x040–0x140` | file table, 4 × 0x40 (layout in `load.asm`): needle, file, edit state, the original |
 | `0x140–0x340` | 4 × 0x80 text buffers |
 | `0x340–0x3c8` | grid handles, count, arrays grown |
-| `0x3d0–0x3f0` | card model handles |
+| `0x3d0–0x400` | card and page model handles (MENT, MSLOT, MENT4) |
+| `0x400–0x420` | PhoneExt / PhoneExt2 handles (MENT4 + 8, + 0x10; MSLOT5) |
 | `0x500–0x540` | text requests, walker hits, ring index |
 | `0x540–0x650` | load log ring (diagnostics) |
 | `0x700–0x764` | grid state, model owner |

@@ -30,7 +30,11 @@
 #ifndef PHONE_TICK_S
 #define PHONE_TICK_S 0.09   // app_tick period; an app may set it: CFLAGS += -DPHONE_TICK_S=0.04 (values go out once a tick)
 #endif
-_Static_assert(sizeof APP_SLUG < 24 && sizeof APP_NAME < 48 && APP_NEVENTS <= PH_MAXEV && APP_NPICS <= PH_MAXPICS && APP_NPAGES <= PH_MAXPAGES, "app_gen.h limits");
+#ifndef APP_REQ_HOST
+#define APP_REQ_HOST -1
+#endif
+_Static_assert(sizeof APP_SLUG < 24 && sizeof APP_NAME < 48 && APP_NEVENTS <= PH_MAXEV_ALL && APP_NPICS <= PH_MAXPICS && APP_NPAGES <= PH_MAXPAGES, "app_gen.h limits");
+_Static_assert(PHONE_INTS == PH_INTS && PHONE_TEXTS == PH_TEXTS, "phone.h / proto.h");
 
 static FILE *g_f;
 #ifndef PHONE_REPEAT_S
@@ -58,6 +62,10 @@ static char g_tv[PHONE_TEXTS][PH_TEXTLEN]; static uint8_t g_tdirty[PHONE_TEXTS];
 static int32_t g_hotkey = -1; static uint8_t g_hdirty;
 void phone_card_hotkey(int on) { if (g_hotkey == !!on) return; g_hotkey = !!on; g_hdirty = 1; }
 static int32_t g_cshow = -1; static uint8_t g_cdirty;
+static int32_t g_page = -1; static uint8_t g_pdirty;
+void phone_page(int n) { if (n < 0 || n >= PH_VPAGES) return; g_page = n; g_pdirty = 1; }   // (sent once: the host moves on from there)
+static uint32_t g_caps; static int g_capsknown;
+uint32_t phone_host_caps(void) { return g_caps; }
 void phone_card_show(int on) { if (g_cshow == !!on) return; g_cshow = !!on; g_cdirty = 1; }
 void phone_int(int i, int32_t v) { if (i < 0 || i >= PHONE_INTS || g_iv[i] == v) return; g_iv[i] = v; g_idirty[i] = 1; }
 void phone_text(int i, const char *s) {
@@ -117,7 +125,8 @@ static uint32_t build_id(void) {   // FNV-1a of the default screen: the same for
 static void send_reg(void) {
     struct ph_reg m; memset(&m, 0, sizeof m); hdr(&m.h, PH_REG, sizeof m);
     strncpy(m.name, APP_NAME, sizeof m.name - 1); m.glyph = APP_GLYPH; m.nev = APP_NEVENTS; m.card = APP_CARD; m.card_art = APP_CARD_ART; m.screen_size = g_scrsize;
-    for (int i = 0; i < APP_NEVENTS; i++) m.ev[i] = APP_EVENT_HASH[i];
+    for (int i = 0; i < APP_NEVENTS; i++) { if (i < PH_MAXEV) m.ev[i] = APP_EVENT_HASH[i]; else m.ev_ext[i - PH_MAXEV] = APP_EVENT_HASH[i]; }
+    m.nev = APP_NEVENTS < PH_MAXEV ? APP_NEVENTS : PH_MAXEV; m.nev_ext = APP_NEVENTS > PH_MAXEV ? APP_NEVENTS - PH_MAXEV : 0;
     m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = (g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0) | (APP_TAGGED ? PH_REG_TAGGED : 0);
     for (int i = 0; i < m.npages; i++) m.page_size[i] = g_needs ? g_scrsize : g_psz[i];
     for (int i = 0; i < APP_NPICS; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
@@ -161,6 +170,8 @@ static void send_values(int all) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = i; m.v = g_iv[i]; tx(&m, sizeof m); g_idirty[i] = 0; }
     if (g_hotkey >= 0 && (all || g_hdirty)) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_HOTKEY; m.v = g_hotkey; tx(&m, sizeof m); g_hdirty = 0; }
+    if (g_page >= 0 && g_pdirty) {
+        struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_PAGE; m.v = g_page; tx(&m, sizeof m); g_pdirty = 0; }
     if (g_cshow >= 0 && (all || g_cdirty)) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_SHOW; m.v = g_cshow; tx(&m, sizeof m); g_cdirty = 0; }
     for (int i = 0; i < PHONE_TEXTS; i++) if (all || g_tdirty[i]) {
@@ -180,7 +191,10 @@ static void rx(void) {
         ssize_t n = recv(g_sock, &m, sizeof m, MSG_DONTWAIT);
         if (n < (ssize_t)sizeof(struct ph_hdr)) return;
         if (m.h.ver != PH_VER || m.h.token != g_token || strncmp(m.h.slug, APP_SLUG, sizeof m.h.slug)) continue;
-        if (m.h.type == PH_ACK && n >= (ssize_t)sizeof m.a) {
+        if (m.h.type == PH_ACK && n >= (ssize_t)PH_ACK_V3) {
+            uint32_t caps = n >= (ssize_t)sizeof m.a ? m.a.caps : 0;   // (an older host: none)
+            if (!g_capsknown || caps != g_caps) { L("host caps %x", caps); g_caps = caps; g_capsknown = 1; }
+            if (APP_REQ_HOST >= 0) phone_require(APP_REQ_HOST, !!(caps & PH_CAP_EXT));
             if (!g_reg) { L("registered with the host: app id %x", m.a.app_id); send_values(1); }
             g_reg = 1; g_acked = phone_now();
             if (m.a.live != g_live) L("%s", m.a.live ? "live: on the phone" : "not live (no phone yet)");
