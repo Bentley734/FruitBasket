@@ -275,12 +275,14 @@ def _round_key(name, glyph, d, bg, accent, lp):
                                    label('TXT_%s' % name, glyph, 'WIDGET_HEADER_TEXT', CENTER(), color='COLOR_PURE_WHITE', size=d * 3 // 4)], lp)
 def stepper(name, ev, title=None, text=' ', binding=None, w=640, h=88, vw=240, size=34, minus='\u2212', plus='+',
             color='COLOR_PURE_WHITE', value_color='COLOR_PURE_WHITE', bg='COLOR_GRAY_XDARK', key='COLOR_GRAY_MID',
-            accent='COLOR_THEME_ACCENT_PRIMARY', d=56, lp=None):
+            accent='COLOR_THEME_ACCENT_PRIMARY', d=56, lp=None, extra=None):
     """A row that changes a value: `title` at the left, then [minus] value [plus] at the right, drawn as round keys that
     light up while the row has focus. D-pad Left / Right post app event `ev` (Left with PHONE_EV_LEFT, see adjustable());
     Cross posts `ev` like Right. One event for both directions. The value: `text`, or a label bound with `binding`
     (e.g. bind_text(TEXT(4)), set from C), centred in a box vw wide. title=None: just the keys and the value (vw fills
-    the row). For a list of choices pass minus='\u2039', plus='\u203a' (< >). Hold: phone_repeat() in C (phone.h)."""
+    the row). For a list of choices pass minus='\u2039', plus='\u203a' (< >). Hold: phone_repeat() in C (phone.h).
+    extra: more children drawn in the row (e.g. value labels shown by bindings); the row stays one focusable, so a
+    column with nav(None) steps onto it (a panel around it would be skipped)."""
     if title is None: vw = w - 2 * (d + 12)
     m = 12 if title is None else 20
     kids = [rect('RECT_%sHi' % name, color=bg, radius=16 if title else h // 2, lp=FILL(), binding=focus_binding())]
@@ -290,6 +292,7 @@ def stepper(name, ev, title=None, text=' ', binding=None, w=640, h=88, vw=240, s
              label('TXT_%s' % name, text, 'WIDGET_SUBHEADER_TEXT', LP(vw, ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, m + d, 0)),
                    color=value_color, size=size, halign='CENTER', binding=binding),
              _round_key('%sPlus' % name, plus, d, key, accent, LP(d, d, ha='HALIGN_RIGHT', va='VALIGN_CENTER', m=(0, 0, m, 0)))]
+    kids += extra or []
     return panel('BTN_%s' % name, kids, lp or LP(w, h, ha='HALIGN_CENTER'), [focusable(), selectable(event(ev)), adjustable(ev)])
 def slider(name, ev, title, value, maximum, text=' ', binding=None, hint=None, w=640, size=34, color='COLOR_PURE_WHITE',
            value_color='COLOR_THEME_ACCENT_PRIMARY', hint_color='COLOR_TEXT_LIGHT_EMPHASIS_LOW', bg='COLOR_GRAY_XDARK',
