@@ -323,7 +323,7 @@ struct app {
     uint32_t build; int stale;             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
     uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; } pic[PH_MAXPICS];   // stage: a new generation arriving
+    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; uint16_t nre; double tre; } pic[PH_MAXPICS];   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
@@ -931,6 +931,8 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->tex == tex && q->mem) return 1; }
     return 0;
 }
+#define REPAINT_S 5.0
+#define REPAINT_MAX 6
 static void pic_tick(int k, int i) {        // one picture: find its texture, paint it, keep it painted
     struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
     if (!p->done) return;
@@ -938,19 +940,35 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
     if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
         if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
         p->tex = 0; return; }
+    // a shared texture (the credits' logos): one app paints it, the others leave it (two apps whose logo builds
+    // differed - FruityFish's own SDK copy - repainted it in turn ~4 times a second for hours)
+    // (the painter: the lowest app slot with it; the others never write it, and take over when that app stops)
+    struct pic *o = NULL;
+    if (pic_shared(p->key)) for (int j = 0; j < PH_MAXAPPS; j++) if (A[j].used && j != k) for (int q = 0; q < A[j].npics; q++)
+        if (A[j].pic[q].key == p->key && A[j].pic[q].done) { if (j < k) { p->mem = 0; return; } o = &A[j].pic[q]; }
     if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
         uint8_t first[16];
         if (dr(mem, first, 16)) return;
-        if (memcmp(first, p->data, 16)) { if (!p->orig) p->orig = malloc(p->size); if (p->orig && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; } }
+        p->nre = 0; p->tre = 0;
+        // the original pixels, once (the same texture after a reload; a shared one's come from the app before:
+        // what is there now may be that app's logo)
+        if (!p->orig && memcmp(first, p->data, 16) && !(o && o->data && !memcmp(first, o->data, 16)) && (p->orig = malloc(p->size)) && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; }
         if (!tex_check(p->tex, p, &mem)) return;   // re-validated right before the write
         int rc = dw(mem, p->data, p->size); p->mem = mem;
         L("picture %d of %s -> texture %lx (%ux%u) pixels %lx: rc %d", i, A[k].slug, (unsigned long)p->tex, p->w, p->h, (unsigned long)mem, rc);
         return;
     }
-    uint8_t a[16], b[16]; uint32_t mid = p->size / 2 & ~15u;
+    // our pixels overwritten while the texture still points at the same memory: the game re-uploaded it (paint again),
+    // or that memory went to something else (a stale texture while the map streams): writing there corrupts it. So at
+    // most once per REPAINT_S, and never again after REPAINT_MAX in a row at this address
+    uint8_t a[16], b[16]; uint32_t mid = p->size / 2 & ~15u; double now = phone_now();
+    if (p->nre >= REPAINT_MAX || now - p->tre < REPAINT_S) return;
     if (dr(mem, a, 16) || dr(mem + mid, b, 16)) return;
-    if ((memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) && tex_check(p->tex, p, &mem) && mem == p->mem)
+    if ((memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) && tex_check(p->tex, p, &mem) && mem == p->mem) {
+        p->tre = now;
+        if (++p->nre == REPAINT_MAX) { L("picture %d of %s: its texture keeps changing under it: not painted again at %lx", i, A[k].slug, (unsigned long)mem); return; }
         L("picture %d of %s painted again (rc %d)", i, A[k].slug, dw(mem, p->data, p->size));
+    }
 }
 static void pics_tick(double t) {          // every 0.5 s a pass over every picture, spread over loop passes (3 ms each) so the
     static double tl; static int cur = -1;   // value writes are never held up behind it
