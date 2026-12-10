@@ -122,8 +122,18 @@ Frozen (changing them needs a game restart, and the next phoned refuses the sess
 `spring.inc` (springboard and code addresses), SBIN/SBEN/CTLVER/SESSION, and the kept model cells
 (`0xf80–0x1080`, MENT `0x3d0–0x400`).
 
-Still needs a game restart: another build of an app's screen (the game keeps the first one it showed) and the
-framework UI edits (the game loads those files once).
+App updates: the game keeps what it resolved for a screen (by its file and root element name) for the whole session,
+and another layout under the same root name made it fault in a binding's value copy (exit 0x8b). So each build's
+screens are named `SCRN_App_<Slug>_<crc of the default layout>` (phonekit `root_tag`; variants share the name, the
+Needs screen adds `n`), the app registers with `PH_REG_TAGGED`, and the host shows a new build at once. An app built
+before that keeps the build the game showed first until the game restarts (`seen_check`). Each build placed takes new
+room in the 4 MB app area (append-only); when it is full, a new build waits for the next game.
+
+FruitBasket's own update: 3 s after you leave FruitBasket the host sends the new `app.elf` (`pending_live`); it takes
+the owner token, the old run exits, and it re-registers in one step like any updated app. (Stopping the old run first
+emptied the app list for ~2 s while FruitBasket's screen was still loaded, which crashed the game once.)
+
+Still needs a game restart: the framework UI edits (the game loads those files once).
 
 ## CTL map
 
@@ -198,7 +208,7 @@ A phoned hands over to a newer installed one (sends it to the ELF loader, exits 
 so an old ELF sent at boot runs the newest; after an install, once the game isn't running. One that doesn't take over in
 10 s goes to `phoned/bad` and isn't tried again. `Restart: required` also shows a PS5 notification when it's installed
 mid-game. `phoned/stale` lists what waits for a restart (apps kept on an old screen, `phoned`); FruitBasket shows
-**Restart** on those rows and the reason on their page. `phoned/version`: the running phoned's version, then `hot` when it takes over from an older one while the game runs (FruitBasket's update texts).
+**Restart** on those rows and the reason on their page. `phoned/version`: the running phoned's version, then `hot` (a newer phoned takes over while the game runs) and `apps` (app updates show at once, FruitBasket's own once you leave it): FruitBasket's update texts.
 
 FruitBasket's own Includes is FruitBasket system (phoned): no switch; an update shows on FruitBasket's row and its
 Update installs both. It isn't listed apart (app.c `deps_for`).

@@ -1460,7 +1460,7 @@ int main(void) {
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
     L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
-    fb_put(PDIR "/version", PHONED_VERSION " hot\n", strlen(PHONED_VERSION) + 5);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs)
+    fb_put(PDIR "/version", PHONED_VERSION " hot apps\n", strlen(PHONED_VERSION) + 10);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it)
     unlink(PDIR "/stale");
     store_ensure();
     pending_apply("phoned started");   // (an older copy still running from before the handoff)

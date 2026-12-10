@@ -130,11 +130,13 @@ static int parse_packages(char *text, int src, struct pkg *out, int max) {
 
 // ---- files ----
 static char *slurp(const char *path, size_t max) { return fb_slurp(path, max, NULL); }
-static int host_hot(void) {   // the running phoned updates while the game runs (phoned/version: "<version> hot", host.c)
-    char run[24] = "", w[8] = ""; char *v = slurp(FB_ROOT "/phoned/version", 64);
-    if (v) { sscanf(v, "%23s %7s", run, w); free(v); }
-    return !strcmp(w, "hot");
+static int host_has(const char *word) {   // the running phoned's abilities (phoned/version: "<version> hot apps", host.c)
+    char run[24] = "", w[2][8] = {"", ""}; char *v = slurp(FB_ROOT "/phoned/version", 64);
+    if (v) { sscanf(v, "%23s %7s %7s", run, w[0], w[1]); free(v); }
+    return !strcmp(w[0], word) || !strcmp(w[1], word);
 }
+static int host_hot(void) { return host_has("hot"); }     // phoned: a newer one takes over while the game runs
+static int host_apps(void) { return host_has("apps"); }   // app updates show at once; FruitBasket's own once you leave it
 #define put fb_put
 static void json_put(FILE *f, const char *key, const char *v, int last) {
     fprintf(f, " \"%s\": \"", key); for (; *v; v++) { if (*v == '"' || *v == '\\') fputc('\\', f); if ((unsigned char)*v >= ' ') fputc(*v, f); }
@@ -238,7 +240,7 @@ static int install_one(const struct pkg *p) {   // 0: installed
     }
     if (!strcmp(p->slug, APP_SLUG)) {   // itself: phoned starts the new build when the game closes or restarts (host.c pending_apply)
         snprintf(jp, sizeof jp, "%s/pending", dir); FILE *f = fopen(jp, "w"); if (f) fclose(f);
-        status("%s %s installed \xc2\xb7 restart the game to use it", p->name, p->version); return 0;
+        status("%s %s installed \xc2\xb7 %s", p->name, p->version, host_apps() ? "it updates once you leave it" : "restart the game to use it"); return 0;
     }
     if (launch(path)) status("%s %s installed \xc2\xb7 it starts with FruitBasket", p->name, p->version);
     else status("%s %s installed", p->name, p->version);
@@ -279,7 +281,7 @@ static void install_deps(const struct pkg *p) {   // its Depends first (if missi
             status("%s updated", names); return; }
     }
     if (install_one(p)) { copy(g_fail, sizeof g_fail, p->slug); return; }
-    if (names[0]) status("%s %s installed with %s%s", p->name, p->version, names, !strcmp(p->slug, APP_SLUG) ? " \xc2\xb7 restart the game" : "");
+    if (names[0]) status("%s %s installed with %s%s", p->name, p->version, names, !strcmp(p->slug, APP_SLUG) ? host_apps() ? " \xc2\xb7 it updates once you leave it" : " \xc2\xb7 restart the game" : "");
     else if (!strcmp(p->kind, "payload")) status(strcmp(p->start, "boot") ? "%s %s installed \xc2\xb7 running" : "%s %s installed \xc2\xb7 it starts at the next boot", p->name, p->version);
 }
 static struct pkg g_all[16]; static int g_nall;   // Update All: the apps to update, in order (g_job_install 2)
