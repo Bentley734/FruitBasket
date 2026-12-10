@@ -5,7 +5,7 @@
 #pragma once
 #include <stdint.h>
 
-#define FB_VERSION  "0.1"
+#define FB_VERSION  "0.1.1"
 #ifndef FB_ROOT
 #define FB_ROOT     "/data/fruitbasket"
 #endif
