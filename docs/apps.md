@@ -115,6 +115,18 @@ the card model's and the game cuts it short (a 90-byte text showed as "INCLUDE�
 | `bind_alpha(INT(i), {0: 0, 1: 100}, default=0)` | opacity by value: show/hide, or swap two icons |
 | `bind_if('Visible', INT(i), 1, op='NOT_EQUAL')` | any bool property from a comparison |
 
+Widgets for values (one app event each: D-pad Left posts it with `PHONE_EV_LEFT`, Right and Cross without):
+
+| Widget | |
+|---|---|
+| `stepper('Name', 'EV', 'Title', binding=bind_text(TEXT(i)))` | title, then round − / + keys around the value; `minus='\u2039', plus='\u203a'` for a list of choices; no title: just the keys and the value |
+| `slider('Name', 'EV', 'Title', INT(a), INT(b), binding=..., hint='...')` | title and value, then − key, a track (a of b), + key, then the hint |
+
+The keys light up while the row has focus. In `app_event()`, `phone_repeat()` counts how many times the same event and
+direction arrived just before, each within 0.35 s (`PHONE_REPEAT_S`). It is 0 on a fresh press and rises while the
+button is held or tapped quickly. Use it for fine steps on a tap and coarse steps while held:
+`step = r < 3 ? 1 : r < 10 ? 10 : 25` (FruityFish's delay).
+
 Rich labels (`rich=True`) take the game's codes: `~n~` new line, `~COLOR_PHONE_OS_BLUE~...~s~` a color.
 
 A text holds up to 511 bytes, and `~n~` breaks the line, so a list is one multi-line label over a column of focusable
@@ -156,7 +168,8 @@ void app_tick(double now) { }
 void app_event(int ev) { if (ev == EV_HELLO_TAP) { } }
 ```
 
-`app_init` runs once at start, `app_tick` about 10 times a second, `app_event` on each button press.
+`app_init` runs once at start, `app_tick` about 10 times a second, `app_event` on each button press. Values go out
+once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include) ticks faster.
 
 | call | what |
 | --- | --- |
@@ -178,7 +191,8 @@ The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 
 ## Debugging
 
-- Preview a screen on your PC: `python3 sdk/tools/render.py apps/<app>` (add `--debug` to outline every element)
+- Preview a screen on your PC: `python3 sdk/tools/render.py apps/<app>` (add `--debug` to outline every element;
+  `--int PhoneNav._widgetHeaderText=0` shows page 0 only, `--int <path>=N` applies an int's Visible / Alpha bindings)
 - Host log: `/data/fruitbasket/phoned/phoned.log`. App log: `/data/fruitbasket/apps/<slug>/<slug>.log`
 - Stop an app: create the file `/data/fruitbasket/apps/<slug>/stop`. Stop the host: `/data/fruitbasket/phoned/stop`
 - Name the UI files the game loaded: `python3 sdk/tools/loadid.py phoned.log`

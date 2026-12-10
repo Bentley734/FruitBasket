@@ -16,7 +16,7 @@
 
 // ---- implemented by the app ----
 void app_init(void);             // once, when the payload starts (the host or the game may not be running yet)
-void app_tick(double now);       // ~10 times a second
+void app_tick(double now);       // ~10 times a second (PHONE_TICK_S, client.c)
 void app_event(int ev);          // a button posted one of the app's events (EV_* in app_gen.h, from layout.py), or with
                                  // App(card_controls=True) one of the card's buttons: PHONE_EV_CARD_PREV / _PLAYPAUSE / _NEXT
 enum { PHONE_EV_CARD_PREV = 0xF0, PHONE_EV_CARD_PLAYPAUSE, PHONE_EV_CARD_NEXT };   // (= PH_EV_CARD + 0..2)
@@ -37,6 +37,9 @@ void phone_card_show(int on);              // card app: 0 = its card is hidden f
 int phone_live(void);                      // 1 while the host has the app and the game's phone is ready for it
 int phone_focused(void);                   // 1 while the app's grid entry has focus on the home screen
 double phone_now(void);                    // seconds (wall clock, sub-second resolution)
+int phone_repeat(void);                    // in app_event(): how many times the same event (and direction) came just
+                                           // before this one, each within PHONE_REPEAT_S (0.35 s): 0 = a fresh press,
+                                           // rising while the button is held or tapped fast. Fine steps at 0, coarse later
 void phone_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   // -> <dir>/<slug>.log
 const char *phone_dir(void);               // /data/fruitbasket/apps/<slug>: the app's files, log + triggers
 void phone_require(int i, int met);        // requirement i of App(requires=...) is there (1) or missing (0): while one

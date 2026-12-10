@@ -35,6 +35,9 @@ ARING equ 0xE7C2F40          ; 8 x u64: args[0] of recent calls (diagnostic)
 ASEL  equ 0xE7C3058          ; u32 object for AREQ 1/8: 0 = model 0 (HSLOT/AENT), 1 = model 1 (HSLOT2/AENT2), 2/3 grid item/box,
                              ; 4/5/6 = models 2/3/4 (MSLOT/MENT, MENT4)
 WSEL  equ 0xE7C305C          ; u32 object for WREQ
+WN2   equ 0xE7C2780          ; u32: 1 = WREQ also applies WLIST2 to WSEL2 (a second model in the same frame)
+WSEL2 equ 0xE7C2784          ; u32 object for WLIST2
+WLIST2 equ 0xE7C2788         ; 2 x {u64 offset (0 = none), u64 value}
 AENT2 equ 0xE7C3060          ; u64 model 1's handle-table entry
 HSLOT2 equ 0xE7C3068         ; {u32 handle, u32 owner} of model 1
 GREQ  equ 0xE7C2700          ; u32 1 = append our app-grid entry whenever the list is the game's 14 (payload arms it)
@@ -297,6 +300,26 @@ ORG 0x9369b00
     lea rax, [r12+rcx]
     call notice
 .wpub:                            ; (root registered once; the per-field notices refresh the bindings)
+    cmp dword [WN2], 0           ; a second model in the same frame (a scroll and a sprite stay in step)
+    je .wdone
+    mov ecx, [WSEL2]
+    call cur
+    jne .wdone
+    mov rcx, [WLIST2]
+    test rcx, rcx
+    jz .w4
+    mov rax, [WLIST2+8]
+    mov [r12+rcx], rax
+    lea rax, [r12+rcx]
+    call notice
+.w4:
+    mov rcx, [WLIST2+16]
+    test rcx, rcx
+    jz .wdone
+    mov rax, [WLIST2+24]
+    mov [r12+rcx], rax
+    lea rax, [r12+rcx]
+    call notice
 .wdone:
     mov dword [WREQ], 0
 .wout:

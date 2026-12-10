@@ -24,9 +24,18 @@
 #ifndef APP_SINGLE
 #define APP_SINGLE 0
 #endif
+#ifndef PHONE_TICK_S
+#define PHONE_TICK_S 0.09   // app_tick period; an app may set it: CFLAGS += -DPHONE_TICK_S=0.04 (values go out once a tick)
+#endif
 _Static_assert(sizeof APP_SLUG < 24 && sizeof APP_NAME < 48 && APP_NEVENTS <= PH_MAXEV && APP_NPICS <= PH_MAXPICS && APP_NPAGES <= PH_MAXPAGES, "app_gen.h limits");
 
 static FILE *g_f;
+#ifndef PHONE_REPEAT_S
+#define PHONE_REPEAT_S 0.35
+#endif
+static int g_rep, g_rep_ev = -1; static double g_rep_t;
+int phone_repeat(void) { return g_rep; }
+static void note_repeat(int ev) { double t = phone_now(); g_rep = ev == g_rep_ev && t - g_rep_t < PHONE_REPEAT_S ? g_rep + 1 : 0; g_rep_ev = ev; g_rep_t = t; }
 double phone_now(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec + tv.tv_usec / 1e6; }
 void phone_log(const char *fmt, ...) {
     if (!g_f) return; time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
@@ -177,6 +186,7 @@ static void rx(void) {
             else if (!g_screen_ok) { g_screen_ok = 1; L("screen delivered"); }
             if (m.a.have_screen && m.a.pics != (uint32_t)((1ull << APP_NPICS) - 1)) send_pics(m.a.pics);
         } else if (m.h.type == PH_EVENT && n >= (ssize_t)sizeof m.e) {
+            if (m.e.ev < 0xE0) note_repeat(m.e.ev);
             if (m.e.ev < APP_NEVENTS) { L("event %s", APP_EVENTS[m.e.ev]); links(m.e.ev); app_event(m.e.ev); g_evs++; }
             else if (PHONE_EV_IS_LEFT(m.e.ev) && (m.e.ev & 0x7f) < APP_NEVENTS) { L("event %s (left)", APP_EVENTS[m.e.ev & 0x7f]); app_event(m.e.ev); g_evs++; }
             else if (m.e.ev >= 0xE0) { app_event(m.e.ev); g_evs++; }   // the host's: PHONE_EV_PAGE(n), PHONE_EV_CARD_*
@@ -203,11 +213,11 @@ int main(void) {
     double treg = 0, tping = 0, towner = 0, tvals = 0, ttick = 0;
     for (;;) {
         // wait up to 100 ms, waking as soon as the host sends something (a button press: its reply goes out at once)
-        { fd_set rs; FD_ZERO(&rs); FD_SET(g_sock, &rs); struct timeval w = {0, 100000}; select(g_sock + 1, &rs, NULL, NULL, &w); }
+        { fd_set rs; FD_ZERO(&rs); FD_SET(g_sock, &rs); struct timeval w = {0, PHONE_TICK_S < 0.09 ? (int)(PHONE_TICK_S * 1e6) : 100000}; select(g_sock + 1, &rs, NULL, NULL, &w); }
         double t = phone_now();
         rx();
-        if (t - ttick < 0.09 && !g_evs) continue;   // woken early by something else than an event
-        if (t - ttick < 0.09) { g_evs = 0; app_tick(t); if (g_reg) send_values(0); continue; }   // an event: its effect goes out now
+        if (t - ttick < PHONE_TICK_S && !g_evs) continue;   // woken early by something else than an event
+        if (t - ttick < PHONE_TICK_S) { g_evs = 0; app_tick(t); if (g_reg) send_values(0); continue; }   // an event: its effect goes out now
         ttick = t; g_evs = 0;
         if (phone_trigger("stop")) break;
         if (t - towner > 1) { towner = t; FILE *o = fopen(DIR "/owner", "r"); char b[32] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
