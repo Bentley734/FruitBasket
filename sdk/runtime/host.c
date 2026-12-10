@@ -40,6 +40,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <ps5/kernel.h>
+#include "copy_bounds.h"
 #include "proto.h"
 #include "files.h"           // framework edit programs (launcher, home, tile) + the needles the load cave finds files by
 #include "caves.h"
@@ -208,18 +209,33 @@ static uint64_t v2p(uint64_t va, uint64_t *lim) {
     return (uint64_t)-1;
 }
 static int prw(uint64_t va, void *buf, size_t len, int w) {
-    uint8_t *p = buf;
+    uintptr_t local = (uintptr_t)buf;
+    if (!fb_copy_range_ok(va, local, len)) return -1;
     while (len) {
         uint64_t lim = 0, pa = v2p(va, &lim); if (pa == (uint64_t)-1) return -1;
-        size_t c = (size_t)(lim - pa); if (c > len) c = len; if (!c || lim <= pa) return -1;
-        if (w ? kernel_copyin(p, (intptr_t)(g_dmap + pa), c) : kernel_copyout((intptr_t)(g_dmap + pa), p, c)) return -1;
-        va += c; p += c; len -= c;
+        if (lim <= pa || pa > UINT64_MAX - g_dmap) return -1;
+        uint64_t target = g_dmap + pa;
+        size_t c = len;
+        if ((uint64_t)c > lim - pa) c = (size_t)(lim - pa);
+        c = fb_copy_piece(va, local, c);
+        c = fb_copy_piece(target, local, c);
+        if (!fb_copy_range_ok(target, local, c)) return -1;
+        if (w ? kernel_copyin((void *)local, (intptr_t)target, c) : kernel_copyout((intptr_t)target, (void *)local, c)) return -1;
+        len -= c;
+        if (len) { va += c; local += c; }
     }
     return 0;
 }
 // data (bss/heap): through the process first, which also pages in memory the game has not touched yet
-static int dw(uint64_t a, const void *b, size_t n) { return kernel_proc_copyin(g_pid, (void *)b, (intptr_t)a, n) ? prw(a, (void *)b, n, 1) : 0; }
-static int dr(uint64_t a, void *b, size_t n) { return kernel_proc_copyout(g_pid, (intptr_t)a, b, n) ? prw(a, b, n, 0) : 0; }
+static int data_piece(uint64_t a, void *b, size_t n, void *context) {
+    int w = *(const int *)context;
+    int result = w ? kernel_proc_copyin(g_pid, b, (intptr_t)a, n) : kernel_proc_copyout(g_pid, (intptr_t)a, b, n);
+    // Keep the existing fallback, limited to this one piece. A failed piece
+    // never causes the complete logical transfer to be replayed.
+    return result ? prw(a, b, n, w) : 0;
+}
+static int dw(uint64_t a, const void *b, size_t n) { int w = 1; return fb_copy_bounded(a, (void *)b, n, data_piece, &w); }
+static int dr(uint64_t a, void *b, size_t n) { int w = 0; return fb_copy_bounded(a, b, n, data_piece, &w); }
 static uint32_t rdw(uint64_t a) { uint32_t v = 0; dr(a, &v, 4); return v; }
 static uint64_t rq(uint64_t a) { uint64_t v = 0; dr(a, &v, 8); return v; }
 static int w32(uint64_t a, uint32_t v) { return dw(a, &v, 4); }
