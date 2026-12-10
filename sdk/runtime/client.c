@@ -17,6 +17,9 @@
 #include "proto.h"
 #include "phone.h"
 #include "app_gen.h"
+#ifndef APP_TAGGED
+#define APP_TAGGED 0
+#endif
 #include "screen.h"
 #include "pictures.h"
 
@@ -115,7 +118,7 @@ static void send_reg(void) {
     struct ph_reg m; memset(&m, 0, sizeof m); hdr(&m.h, PH_REG, sizeof m);
     strncpy(m.name, APP_NAME, sizeof m.name - 1); m.glyph = APP_GLYPH; m.nev = APP_NEVENTS; m.card = APP_CARD; m.card_art = APP_CARD_ART; m.screen_size = g_scrsize;
     for (int i = 0; i < APP_NEVENTS; i++) m.ev[i] = APP_EVENT_HASH[i];
-    m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0;
+    m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = (g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0) | (APP_TAGGED ? PH_REG_TAGGED : 0);
     for (int i = 0; i < m.npages; i++) m.page_size[i] = g_needs ? g_scrsize : g_psz[i];
     for (int i = 0; i < APP_NPICS; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
     m.build = g_needs ? 0 : build_id();

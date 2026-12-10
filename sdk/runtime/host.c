@@ -320,7 +320,7 @@ struct app {
     uint64_t soff; uint64_t sbuf;          // where its screen is in the game's buffer (sbuf = that buffer)
     uint64_t full_buf;                     // the buffer its screen did not fit in (said once)
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
-    uint32_t build; int stale;             // build: proto.h; stale: shows the build the game saw first this session
+    uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
     uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
     int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; uint16_t nre; double tre; } pic[PH_MAXPICS];   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
@@ -496,7 +496,8 @@ static void seen_check(struct app *a) {
     if (!a->build) return;   // no build id: a Needs screen (a requirement missing: client.c), or an app from before build ids - not tracked (FruityFish's Needs screen and its app are one build)
     struct seen *s = NULL, *e = NULL;
     for (int i = 0; i < PH_MAXAPPS; i++) { if (g_seen[i].screen && !strncmp(g_seen[i].slug, a->slug, 24)) s = &g_seen[i]; else if (!g_seen[i].screen && !e) e = &g_seen[i]; }
-    if (s && s->build != a->build) {
+    if (s && s->build != a->build && a->tagged) L("app %s: a new build this session (its own root name: shown at once)", a->slug);
+    else if (s && s->build != a->build) {
         uint8_t *c = malloc(s->ssize); if (!c) return;
         memcpy(c, s->screen, s->ssize); a->own = a->screen; a->osize = a->ssize; a->onp = a->npages; memcpy(a->opoff, a->poff, sizeof a->opoff); memcpy(a->opsz, a->psz, sizeof a->opsz);
         a->screen = c; a->ssize = a->sgot = s->ssize; a->npages = s->npages;
@@ -1024,7 +1025,7 @@ static void net_poll(double t) {
             if (k == PH_MAXAPPS || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
             a = &A[k]; memset(a, 0, sizeof *a);
             a->used = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
-            a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; memcpy(a->ev, m.r.ev, sizeof a->ev);
+            a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; a->tagged = !!(m.r.flags & PH_REG_TAGGED); memcpy(a->ev, m.r.ev, sizeof a->ev);
             a->id = 0x1000 + (uint32_t)a->glyph * 0x40 + (uint32_t)k;   // the framework tile shows glyph (id - 0x1000) / 0x40
             a->npages = m.r.npages >= 1 && m.r.npages <= PH_MAXPAGES ? m.r.npages : 1; a->single = m.r.flags & PH_REG_SINGLE; a->tabs = a->single ? m.r.tabs : m.r.tabs <= a->npages ? m.r.tabs : 0; { uint32_t o = 0;
                 for (int i = 0; i < a->npages; i++) { a->poff[i] = o; a->psz[i] = a->npages == 1 ? m.r.screen_size : m.r.page_size[i]; o += a->psz[i]; }
@@ -1214,6 +1215,7 @@ static struct launch *launch_get(const char *slug) {
     for (int i = 0; i < 32; i++) if (!g_ln[i].slug[0]) { strncpy(g_ln[i].slug, slug, 23); return &g_ln[i]; }
     return NULL;
 }
+#define APP_FB "fruitbasket"
 static char g_restart[24];   // an app told to stop only to be restarted (the FruitBasket app replaced by store_ensure)
 static void launch_note(const char *slug, int stopped) {
     struct launch *l = launch_get(slug); if (!l) return;
@@ -1432,9 +1434,20 @@ static void store_ensure(void) {
     if (!r) { FILE *f = fopen(FB_APPS "/fruitbasket/stop", "w"); if (f) fclose(f); snprintf(g_restart, sizeof g_restart, "fruitbasket"); }   // a running older copy exits; apps_launch starts this one
 }
 
-// FruitBasket updated from inside itself: it keeps running the old build until the game closes or restarts; then the
-// old copy stops and apps_launch starts the new one. (Swapping it in game, once you left it, crashed the game once: its
-// screen was still loaded while the phone's app list emptied and refilled)
+// FruitBasket updated from inside itself: it keeps running the old build while it's open. When the game closes or
+// restarts, the old copy stops and apps_launch starts the new one. While the game runs, the new one is sent 3 s after
+// you left FruitBasket (pending_live): it takes the owner token and the old run exits, so it re-registers in one step as
+// any updated app (stopping first, as before, emptied the phone's app list for a few seconds while FruitBasket's
+// screen was still loaded: that crashed the game once). A new build shows at once with its own root name (PH_REG_TAGGED)
+static void pending_live(double t) {
+    static double tseen; struct stat st;
+    if (g_active >= 0 && !strcmp(A[g_active].slug, APP_FB)) tseen = t;
+    if (t - tseen < 3 || g_pid <= 0 || stat(FB_APPS "/" APP_FB "/pending", &st) || !app_find(APP_FB)) return;
+    unlink(FB_APPS "/" APP_FB "/pending");
+    int r = elf_send(FB_APPS "/" APP_FB "/app.elf");
+    if (r) { L("FruitBasket app: sending its update failed (%d): it takes over when the game closes", r); fb_put(FB_APPS "/" APP_FB "/pending", "", 0); tseen = t + 600; return; }
+    L("FruitBasket app: its update sent (you left it)");
+}
 static void pending_apply(const char *why) {
     struct stat st; if (stat(FB_APPS "/fruitbasket/pending", &st)) return;
     unlink(FB_APPS "/fruitbasket/pending");
@@ -1471,7 +1484,7 @@ int main(void) {
         double t = phone_now();
         net_poll(t); apps_timeout(t); PROF(0);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
-        host_tick(t); PROF(1);
+        host_tick(t); pending_live(t); PROF(1);
         if (!ready && t - t0 > 4) { ready = 1;   // started, its apps and boot payloads launched: say so (the PS5's own notification)
             notify(g_guard ? "FruitBasket: the game crashed last time - restart the PS5 before playing" : g_pid > 0 ? "FruitBasket is ready - open the phone" : "FruitBasket is ready - launch the game"); }
         if (t - towner > 1.0) { towner = t; FILE *o = fopen(OWNER, "r"); char b[48] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }

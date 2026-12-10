@@ -1,7 +1,7 @@
 """App: one custom phone app = its screen (an edited copy of the game's unused dev-app screen, app_sandbox_main) +
 the C header its payload is built with. The framework (framework.py, built into the host phoned) provides the launcher
 state, the home-grid entry, the name label and the icon; the host swaps the app's screen in while its entry has focus."""
-import copy, json, os, struct, sys
+import copy, json, os, struct, sys, zlib
 from .rbftree import parse, serialize, S, AI, AB
 from . import ui
 from .ui import CHILDREN
@@ -164,6 +164,7 @@ class App:
         self.version, self.requires = version, [tuple(r) for r in requires]
         self.description, self.changes = description, changes
         assert len(self.requires) <= 8 and all(len(r) == 2 for r in self.requires), requires
+        self.root_tag = ''   # build(): '_<hash of the default layout>' - each build's screens get their own root name
         self._screen = None; self._variant = None; self.current_page = 0; self.pictures = []; self.icon_texture = None; self.pic_slots = {}
         self.icon_src = icon if icon and os.path.exists(icon) else None
         if icon and os.path.exists(icon):   # our apps' icons have a texture each (picture.ICONS)
@@ -263,7 +264,7 @@ class App:
     def app_screen(self, page=0, content_fn=None):
         self.current_page = page
         top, t = base_screen(); scr = t[0]
-        set_text(kid(scr, 'Name'), 'SCRN_App_%s' % ''.join(w.capitalize() for w in self.slug.split('_')))
+        set_text(kid(scr, 'Name'), 'SCRN_App_%s%s' % (''.join(w.capitalize() for w in self.slug.split('_')), self.root_tag))
         hdr = named(t, 'TXT_Header'); raw_text(hdr, self.title); set_text(kid(hdr, 'Color'), self.header_text_color)
         if self.header_style: set_text(kid(hdr, 'Style'), self.header_style)
         for c in hdr[3]:
@@ -513,6 +514,11 @@ class App:
         del ui.EVENTS[:]; del ui.LINKS[:]
         pl = self.page_list(); assert len(pl) <= ui.NPAGES, 'at most %d pages' % ui.NPAGES
         ui.PAGE_MAP.clear(); ui.PAGE_MAP.update({n: i for i, (n, _) in enumerate(pl)})
+        # the game keeps what it resolved for a screen (by its file and root element name) for the whole session: another
+        # build under the same root name made it exit (0x8b, a fault in a binding's value copy). Each build's root
+        # name ends in a hash of its default layout (its variants: the same name; its Needs screen: another)
+        self.root_tag = ''; b0 = b''.join(self._pages_bytes(pl, out, ''))
+        self.root_tag = '_%08x' % (zlib.crc32(b0) & 0xffffffff); del ui.EVENTS[:]; del ui.LINKS[:]
         bs = self._pages_bytes(pl, out, '')
         bv = []
         if self._variant:      # the variant: the same pages again, built with fn(True)
@@ -529,7 +535,9 @@ class App:
         open(os.path.join(out, 'screen.h'), 'a').write('#define APP_HAS_VARIANT %d\n__attribute__((unused)) static const uint8_t APP_SCREEN_V1[%d] = {%s};\n'
             '__attribute__((unused)) static const uint32_t APP_PAGE_SIZE_V1[APP_NPAGES] = {%s};\n'
             % (bool(bv), len(vb), ','.join(str(x) for x in vb), ','.join(str(len(x)) for x in bv) if bv else ','.join('0' for _ in bs)))
-        nb = self._needs_screen() if self.requires else b'\0'
+        tag = self.root_tag; self.root_tag = tag + 'n'
+        try: nb = self._needs_screen() if self.requires else b'\0'
+        finally: self.root_tag = tag
         open(os.path.join(out, 'screen.h'), 'a').write('#define APP_NREQ %d\n__attribute__((unused)) static const uint8_t APP_NEEDS_SCREEN[%d] = {%s};\n'
             % (len(self.requires), len(nb), ','.join(str(x) for x in nb)))
         if self.requires: open(os.path.join(out, 'rbf', 'screen_needs.rbf'), 'wb').write(nb); print('%-18s %6d bytes' % ('needs screen', len(nb)))
@@ -552,6 +560,7 @@ class App:
              '__attribute__((unused)) static const char *const APP_EVENTS[APP_NEVENTS + 1] = {%s};' % ', '.join([q(e) for e in ev] + ['0'])]
         L.append('#define APP_NLINKS %d' % len(ui.LINKS))
         L.append('#define APP_SINGLE %d' % bool(self.single))
+        L.append('#define APP_TAGGED 1   // its screens\' root names carry the build (host: a new build shows at once)')
         L.append('#define APP_TABS %d' % (0 if not self.tab_hotkey else 3 if self.tab_hotkey is True else self.tab_hotkey))
         L.append('__attribute__((unused)) static const struct { int ev; const char *url; } APP_LINKS[%d] = {%s};' % (max(len(ui.LINKS), 1),
                  ', '.join('{EV_LINK%d, %s}' % (i, q(u)) for i, u in enumerate(ui.LINKS)) or '{-1, 0}'))
