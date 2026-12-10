@@ -1431,7 +1431,7 @@ static void store_ensure(void) {
     int jl = jn ? snprintf(js, sizeof js, "%.*s,\n \"sha256\": \"%s\"\n}\n", (int)jn, (const char *)STORE_JSON, bsha) : 0;
     int r = fb_put(FB_APPS "/fruitbasket/app.elf", STORE_ELF, STORE_ELF_SIZE) || (jl > 0 ? fb_put(FB_APPS "/fruitbasket/app.json", js, (size_t)jl) : fb_put(FB_APPS "/fruitbasket/app.json", STORE_JSON, STORE_JSON_SIZE));
     L("FruitBasket app %s: %s", why, r ? "install failed" : "installed");
-    if (!r) { FILE *f = fopen(FB_APPS "/fruitbasket/stop", "w"); if (f) fclose(f); snprintf(g_restart, sizeof g_restart, "fruitbasket"); }   // a running older copy exits; apps_launch starts this one
+    if (!r) fb_put(FB_APPS "/fruitbasket/pending", "", 0);   // a running older copy is replaced as its own update is (pending_live / pending_apply)
 }
 
 // FruitBasket updated from inside itself: it keeps running the old build while it's open. When the game closes or
@@ -1439,8 +1439,11 @@ static void store_ensure(void) {
 // you left FruitBasket (pending_live): it takes the owner token and the old run exits, so it re-registers in one step as
 // any updated app (stopping first, as before, emptied the phone's app list for a few seconds while FruitBasket's
 // screen was still loaded: that crashed the game once). A new build shows at once with its own root name (PH_REG_TAGGED)
+static void pending_apply(const char *why);
 static void pending_live(double t) {
-    static double tseen; struct stat st;
+    static double tseen, t0; struct stat st;
+    if (!t0) t0 = t;
+    if (g_pid <= 0) { if (t - t0 > 2 && !stat(FB_APPS "/" APP_FB "/pending", &st)) pending_apply("the game isn't running"); return; }   // (stop + restart: safe without a game)
     if (g_active >= 0 && !strcmp(A[g_active].slug, APP_FB)) tseen = t;
     if (t - tseen < 3 || g_pid <= 0 || stat(FB_APPS "/" APP_FB "/pending", &st) || !app_find(APP_FB)) return;
     unlink(FB_APPS "/" APP_FB "/pending");
@@ -1463,7 +1466,6 @@ int main(void) {
     fb_put(PDIR "/version", PHONED_VERSION " hot apps\n", strlen(PHONED_VERSION) + 10);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it)
     unlink(PDIR "/stale");
     store_ensure();
-    pending_apply("phoned started");   // (an older copy still running from before the handoff)
     guard_load();
     char tok[48]; snprintf(tok, sizeof tok, "phoned %d-%.6f", (int)getpid(), phone_now());
     { FILE *o = fopen(OWNER, "w"); if (o) { fputs(tok, o); fclose(o); } }
@@ -1504,7 +1506,7 @@ int main(void) {
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
                 g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
                 set_int(3, 0); card_update();   // values again for the new session
-                seen_reset(); pending_apply(p < 0 ? "the game closed" : "a new game");
+                seen_reset(); if (p < 0) pending_apply("the game closed");   // (with a game: pending_live, once you left FruitBasket)
                 if (p < 0) continue;
                 g_cr3 = proc_cr3(p); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }
                 guard_check();   // (the last session's dump, if it came after its last check: before we hook this one)
