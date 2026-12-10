@@ -689,6 +689,18 @@ static int grid_before(int a, int b) {
 static struct gobj *gobj_of(uint32_t id) { for (int i = 0; i < g_ngo; i++) if (GO[i].id == id) return &GO[i]; return NULL; }
 static int g_gpend, g_inapp;   // GTAB changed: GGEN (an open phone's list) once no app is on screen (its icons would draw over it)
 static int g_gstate; static double g_gt; static uint64_t g_gsavety; static uint32_t g_gid; static uint64_t g_gitem;
+static int grid_publish(const uint64_t *tab, int n) {
+    if (!n) {
+        uint32_t previous = 0, appended = 0;
+        if (dr(GN, &previous, sizeof previous) || dr(GCNT, &appended, sizeof appended)) return -1;
+        // Fresh control block: there are no custom tiles to publish or remove.
+        // GN preserves a pending list; GCNT also covers an adopted host's list.
+        if (!previous && !appended) { g_gdirty = 0; return 0; }
+    }
+    if (w32(GREQ, 0) || (n && dw(GTAB, tab, (size_t)n * 16)) || w32(GN, (uint32_t)n) || w32(GREQ, 1)) return -1;
+    g_gdirty = 0; g_gpend = 1;
+    return 1;
+}
 static void grid_tick(double t) {          // make the objects apps still lack (one request at a time), then publish GTAB/GN
     if (!g_gity || !g_gbty || !live()) return;
     if (g_gstate == 9) {                     // grid objects are unnamed: a failure can always be retried
@@ -717,14 +729,17 @@ static void grid_tick(double t) {          // make the objects apps still lack (
             w64(ATYPE, g_gsavety); g_gbusy = 0; g_gstate = 9; g_gfail = t; return; }
         w32(AREQ, 1); g_gstate = 1; g_gt = t; return;
     }
-    if (g_gpend && !g_inapp) { g_gpend = 0; w32(GGEN, rdw(GGEN) + 1); L("grid: the home screen's list updated"); }
+    if (g_gpend && !g_inapp) {
+        uint32_t generation = 0;
+        if (dr(GGEN, &generation, sizeof generation) || w32(GGEN, generation + 1)) return;
+        g_gpend = 0; L("grid: the home screen's list updated");
+    }
     if (!g_gdirty) return;
     uint64_t tab[PH_MAXAPPS * 2]; int n = 0, ord[PH_MAXAPPS], no = 0;
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && A[k].ready && gobj_of(A[k].id)) ord[no++] = k;
     for (int i = 1; i < no; i++) for (int j = i; j > 0 && grid_before(ord[j], ord[j - 1]); j--) { int x = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = x; }
     for (int i = 0; i < no; i++) { struct gobj *g = gobj_of(A[ord[i]].id); tab[n * 2] = g->item_e; tab[n * 2 + 1] = g->box_e; n++; }
-    w32(GREQ, 0); if (n) dw(GTAB, tab, n * 16); w32(GN, n); w32(GREQ, 1);
-    g_gdirty = 0; g_gpend = 1; L("grid: %d app%s", n, n == 1 ? "" : "s");
+    if (grid_publish(tab, n) > 0) L("grid: %d app%s", n, n == 1 ? "" : "s");
     return;
 request_box: {
         if (rdw(AREQ) != 9 || rdw(WREQ) || rdw(TREQ)) { g_gstate = 9; g_gfail = t; L("grid: busy between item and box"); return; }
@@ -1313,6 +1328,7 @@ int main(void) {
             tseen = t; pid_t p = find_gta();
             if (p != g_pid) {
                 if (g_pid > 0) { L("game %d gone", (int)g_pid); if (g_twatch) g_twatch = time(NULL) + 10; }   // a crash's dump can come later
+                g_gpend = 0;   // a pending refresh belongs to the previous game process
                 g_pid = p; state = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
                 g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
