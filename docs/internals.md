@@ -195,9 +195,23 @@ A 0.2.0 host keeps 0x3d0–0x420 across a layout reset. An older host taking ove
 
 Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
 springboards `0x936b0c0`, WK `0x936b200`, always-on springboard `0x936b9c0`, PP `0x936ba00` (to `0x936bbc0`). The host
-only writes a cave whose area is free or already holds our code. `0x936bbc0`–`0x936bc20` stays free for FruitBasket.
-Apps that patch the game themselves must check that their space is 0 / CC before writing (phoned doesn't hand out
-code space yet).
+only writes a cave whose area is free or already holds our code. These are eboot addresses (the eboot is mapped at `0x400000`): its code padding, `0x93692dc`–`0x936c000`, is also where
+VI-Patch, GTAVI Unlock FPS and frame generation put their code (their lists use eboot-relative addresses: + `0x400000`).
+
+## Code space for apps
+
+Payloads that hook the game themselves don't pick places in that padding: they ask phoned (`fbcode.h`:
+`fb_code_alloc`, header-only, for any payload; `phone_code_alloc` in apps). Its pool is the free end of the game module
+mapped at `0x801a0000`: its code ends at `0x805ac04e` (phoned checks its last 16 bytes), its code mapping at
+`0x805b0000`, ~16 KB nobody uses. It's in rel32 reach of eboot code above `0x5b0000` (`near`: phoned checks).
+
+- `PH_CODE` (tag, len, near) → `PH_CODEACK` (address, status); no registration, any process.
+- Blocks are 64-aligned with 64 bytes between them, and only where the game's bytes are 0 / CC. A new block holds ud2
+  until its owner writes it.
+- The same tag in the same game process gets the same block back. The ledger is `<phoned>/code` (`pid`, then
+  `address length tag`), so a phoned taking over keeps it. Nothing is freed until the game closes.
+- Code there is execute-only: data goes in writable game memory, not in the block.
+- `tests/codepool_test.py` runs the allocator on a made-up module tail.
 
 ## After a game update
 

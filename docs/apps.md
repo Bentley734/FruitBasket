@@ -182,6 +182,7 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_focused()` | 1 while its grid icon has focus |
 | `phone_card_hotkey(on)` | Triangle on the home screen opens the card app |
 | `phone_card_show(on)` | show (1, default) or hide (0) the card app's card on the home screen |
+| `phone_code_alloc(tag, len, near)` | executable space in the game for the app's own hooks: an address, or 0 (`phone_code_status()`). Same tag, same block for the game's run. Rules: `fbcode.h`. 0.2 hosts |
 | `phone_log(fmt, ...)` | write to `/data/fruitbasket/apps/<slug>/<slug>.log` |
 | `phone_trigger(name)` | 1 once if the file `<dir>/<name>` exists, which is then deleted |
 | `phone_require(i, met)` | requirement `i` of `requires` is there or not. Missing for 3 s: the Needs screen replaces the app's screens. Never reported: met |

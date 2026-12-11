@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include "proto.h"
 #include "phone.h"
+#include "fbcode.h"
 #include "app_gen.h"
 #ifndef APP_TAGGED
 #define APP_TAGGED 0
@@ -51,6 +52,13 @@ void phone_log(const char *fmt, ...) {
 }
 #define L phone_log
 const char *phone_dir(void) { return DIR; }
+static int g_codest;
+int phone_code_status(void) { return g_codest; }
+uint64_t phone_code_alloc(const char *tag, uint32_t len, uint64_t near) {
+    uint64_t at = fb_code_alloc(tag, len, near, &g_codest);
+    if (at) phone_log("code space %s: %u bytes at %#lx", tag, len, (unsigned long)at); else phone_log("code space %s: none (%s)", tag, fb_code_err(g_codest));
+    return at;
+}
 int phone_trigger(const char *name) {
     char p[160]; snprintf(p, sizeof p, DIR "/%s", name); struct stat st;
     if (stat(p, &st)) return 0; unlink(p); return 1;

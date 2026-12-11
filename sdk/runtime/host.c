@@ -1142,13 +1142,84 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
                     else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
                 } }
 }
+// ---- code space for payloads (fbcode.h, PH_CODE): blocks of the free end of a game module's code ----
+// The eboot's code padding (0x93692dc..0x936c000) is where every code mod of the game goes, each at places of its own
+// choosing (VI-Patch, frame generation, phoned, apps): nobody can hand out space there. The module mapped at 0x801a0000
+// (its code ends at 0x805ac04e, its code mapping at 0x805b0000) has 16 KB of zeros no mod uses; rel32 reaches it from
+// eboot code above 0x5b0000. Blocks: 64-aligned, 64 apart, ud2 until their owner writes them, a ledger per game process
+// (<PDIR>/code, so a phoned taking over keeps it). Nothing is freed until the game closes; the same tag gets its block back.
+#define CP_END 0x805ac04eull
+#define CP_LO  0x805ac0c0ull
+#define CP_HI  0x805b0000ull
+#define CP_N   64
+#define CODEF  PDIR "/code"
+static const uint8_t CP_SIG[16] = {0x48,0x83,0x3d,0xc2,0xe0,0x18,0x00,0x00,0x75,0xac,0xeb,0xb6,0x31,0xdb,0xeb,0xe7};   // its last code bytes
+static struct { char tag[32]; uint64_t at; uint32_t len; } g_cp[CP_N];
+static int g_cpn, g_cpok; static pid_t g_cppid = -1;
+static void cp_save(void) {
+    FILE *f = fopen(CODEF ".new", "w"); if (!f) return;
+    fprintf(f, "pid %d\n", (int)g_cppid); for (int i = 0; i < g_cpn; i++) fprintf(f, "%lx %u %s\n", (unsigned long)g_cp[i].at, g_cp[i].len, g_cp[i].tag);
+    fclose(f); rename(CODEF ".new", CODEF);
+}
+static int cp_used(uint64_t a, uint64_t b) { for (int i = 0; i < g_cpn; i++) if (a < g_cp[i].at + g_cp[i].len + 64 && g_cp[i].at < b + 64) return 1; return 0; }
+static int cp_session(void) {   // the ledger of this game process: 1 = the pool can be used
+    if (g_cppid == g_pid) return g_cpok;
+    g_cppid = g_pid; g_cpn = 0; g_cpok = 0;
+    uint8_t sig[16]; if (dr(CP_END - 16, sig, 16) || memcmp(sig, CP_SIG, 16)) { L("code space: the game module's code isn't the known build: none to hand out"); return 0; }
+    g_cpok = 1;
+    char *b = fb_slurp(CODEF, 16384, NULL); int pid = -1;
+    if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)   // (a phoned taking over: the blocks so far)
+        for (char *l = strchr(b, '\n'); l && g_cpn < CP_N; l = strchr(l, '\n')) {
+            l++; unsigned long at; unsigned len; char tag[32];
+            if (sscanf(l, "%lx %u %31s", &at, &len, tag) != 3 || at < CP_LO || at + len > CP_HI) continue;
+            g_cp[g_cpn].at = at; g_cp[g_cpn].len = len; snprintf(g_cp[g_cpn].tag, sizeof g_cp[g_cpn].tag, "%s", tag); g_cpn++;
+        }
+    free(b); if (g_cpn) L("code space: %d blocks of this game kept", g_cpn); else cp_save();
+    return 1;
+}
+static int cp_reach(uint64_t near, uint64_t a, uint32_t n) {
+    if (!near) return 1;
+    int64_t lo = (int64_t)a - (int64_t)near, hi = (int64_t)(a + n) - (int64_t)near;
+    return lo > -0x7ff00000ll && lo < 0x7ff00000ll && hi > -0x7ff00000ll && hi < 0x7ff00000ll;
+}
+static int cp_alloc(const char *tag, uint32_t len, uint64_t near, uint64_t *out) {
+    if (g_pid <= 0 || !g_cr3) return PH_CODE_NOGAME;
+    if (!len || len > CP_HI - CP_LO || !tag[0] || strchr(tag, ' ') || strchr(tag, '\n')) return PH_CODE_BAD;
+    if (!cp_session()) return PH_CODE_NOPOOL;
+    for (int i = 0; i < g_cpn; i++) if (!strcmp(g_cp[i].tag, tag) && len <= g_cp[i].len) {
+        if (!cp_reach(near, g_cp[i].at, len)) return PH_CODE_FAR;
+        *out = g_cp[i].at; return PH_CODE_OK; }
+    if (g_cpn >= CP_N) return PH_CODE_FULL;
+    static uint8_t pool[CP_HI - CP_LO]; if (dr(CP_LO, pool, sizeof pool)) return PH_CODE_NOPOOL;   // (through the process: pages it in)
+    for (uint64_t a = CP_LO; a + len <= CP_HI; a += 64) {   // the first free stretch: not ours, and 0 / CC (with 64 bytes after) in the game
+        uint64_t e = a + len + 64 > CP_HI ? CP_HI : a + len + 64; int clean = 1;
+        if (cp_used(a, a + len)) continue;
+        for (uint64_t x = a; x < e && clean; x++) clean = pool[x - CP_LO] == 0 || pool[x - CP_LO] == 0xcc;
+        if (!clean) continue;
+        if (!cp_reach(near, a, len)) return PH_CODE_FAR;
+        uint8_t ud[64]; for (int i = 0; i < 64; i += 2) ud[i] = 0x0f, ud[i + 1] = 0x0b;
+        for (uint32_t o = 0; o < len; o += 64) if (prw(a + o, ud, len - o < 64 ? len - o : 64, 1)) return PH_CODE_NOPOOL;
+        snprintf(g_cp[g_cpn].tag, sizeof g_cp[g_cpn].tag, "%s", tag); g_cp[g_cpn].at = a; g_cp[g_cpn].len = len; g_cpn++; cp_save();
+        L("code space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
+    }
+    return PH_CODE_FULL;
+}
+static void cp_request(const struct ph_code *q, const struct sockaddr_in *to) {
+    char tag[32]; memcpy(tag, q->tag, sizeof tag); tag[sizeof tag - 1] = 0;
+    struct ph_codeack m; memset(&m, 0, sizeof m); uint64_t at = 0;
+    m.status = cp_alloc(tag, q->len, q->near, &at); m.addr = at; m.len = q->len;
+    if (m.status) L("code space: %s (%u bytes): refused (%d)", tag, q->len, m.status);
+    m.h.type = PH_CODEACK; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = q->h.token; memcpy(m.h.slug, q->h.slug, sizeof m.h.slug); memcpy(m.tag, tag, sizeof tag);
+    sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
+}
 static void net_poll(double t) {
-    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
+    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; struct ph_code c; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
     for (int guard = 0; guard < 64; guard++) {
         fl = sizeof from; ssize_t n = recvfrom(g_sock, &m, sizeof m, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
         if (n < (ssize_t)sizeof(struct ph_hdr) || m.h.ver != PH_VER) return;
         m.h.slug[sizeof m.h.slug - 1] = 0;
+        if (m.h.type == PH_CODE) { if (n >= (ssize_t)sizeof(struct ph_code)) cp_request(&m.c, &from); continue; }   // (any payload: no registration)
         struct app *a = app_find(m.h.slug);
         if (m.h.type == PH_REG && n >= (ssize_t)PH_REG_V3) {
             if (a && a->token == m.h.token) { a->heard = t; a->addr = from; reply(a, &from, PH_ACK, a->slug, a->token); continue; }
@@ -1614,7 +1685,7 @@ int main(void) {
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
     L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
-    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc\n", strlen(PHONED_VERSION) + 13);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
+    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code\n", strlen(PHONED_VERSION) + 18);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
     store_ensure();
     guard_load();
