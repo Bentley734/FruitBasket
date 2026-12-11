@@ -102,15 +102,16 @@ def text_w(t, size):
     em = 0.0
     for ch in t: em += 0.3 if ch in ' .,:;!|il\'' else 0.68 if (ch.isupper() or ch.isdigit() or ch in '@_mwMW') else 0.56
     return em * size * 1.08
-ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../icons')
+ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../icons')   # (your own artwork: git-ignored)
+LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logos')             # (the SDK's: logos/README.md)
 def logo_kind(label):
     """The logo for a link's label ('X', 'Instagram', 'YouTube', 'Ko-fi', 'GitHub'), or None (picture.SHARED)."""
     k = re.sub(r'[^a-z]', '', label.lower()); return k if k in picture.SHARED else None
 def credit_logo(kind):
-    """A credits logo as a white mask: icons/<kind>.png if you have one (git-ignored: brand artwork stays out of the
-    repo; e.g. Simple Icons, CC0), else a drawn stand-in (x, github) or None."""
+    """A credits logo as a white mask: icons/<kind>.png if you have one, else the SDK's (logos/), else a drawn stand-in
+    (x, github) or None."""
     from PIL import Image, ImageDraw
-    f = os.path.join(ICON_DIR, kind + '.png')
+    f = next((f for f in (os.path.join(d, kind + '.png') for d in (ICON_DIR, LOGO_DIR)) if os.path.exists(f)), os.path.join(LOGO_DIR, kind + '.png'))
     if os.path.exists(f):
         im = Image.open(f).convert('RGBA'); a = im.getchannel('A'); w = Image.new('RGBA', im.size, (255, 255, 255, 0)); w.putalpha(a); return w
     if kind not in ('x', 'github'):     # (said, so a build without them isn't shipped by mistake)
