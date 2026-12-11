@@ -29,7 +29,7 @@ release: all
 # FruityFish (GPL, github.com/hadobedo/FruityFish), checked out next to this repo: its phone app (FruityFish/phone,
 # built against this checkout) and its radio payload (make -C ../FruityFish)
 FF_PHONE = $(wildcard ../FruityFish/phone)
-RADIO = $(if $(wildcard ../FruityFish/fruityfish.elf),--mirrors repo/fruityfish.json)
+RADIO = $(if $(wildcard ../FruityFish/fruitymusic.elf),--mirrors repo/fruitymusic.json)   # (slug fruityfish_radio kept: 0.1 installs update in place)
 # apps not served yet (built, not in the repo): mvfg_main, ps5-mvfg for Sword_PDF's main builds - waits for a main release with
 # the code-caves fix (main builds crash next to FruitBasket without it). To serve it: drop it here, and point
 # repo/mvfg_main.json at that release (MVFG_MAIN = --mirrors repo/mvfg_main.json)
