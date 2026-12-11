@@ -1847,7 +1847,7 @@ int main(void) {
           for (; li != n; li++) { uint8_t r[0x20]; if (dr(LRING + (li & 7) * 0x20, r, sizeof r)) break;
               L("load %u %016lx%016lx %016lx", *(uint32_t *)r, (unsigned long)__builtin_bswap64(*(uint64_t *)(r + 8)),
                 (unsigned long)__builtin_bswap64(*(uint64_t *)(r + 16)), (unsigned long)__builtin_bswap64(*(uint64_t *)(r + 24))); } }
-        if (t - tlog > 60) { tlog = t; uint32_t c = rdw(CALLS); L("alive: %u file loads (+%u), grid appends %u (arrays grown %u)", c, c - lastcalls, rdw(GCNT), rdw(GROWN)); lastcalls = c; }
+        if (t - tlog > 60) { tlog = t; uint32_t c = rdw(CALLS); L("alive: %u file loads (+%u), grid appends %u (arrays grown %u)", c, c >= lastcalls ? c - lastcalls : c, rdw(GCNT), rdw(GROWN)); lastcalls = c; }
         uint32_t ei = rdw(EIDX);
         if (ei - eseen > 64) eseen = ei - 64;
         for (; eseen != ei; eseen++) {
