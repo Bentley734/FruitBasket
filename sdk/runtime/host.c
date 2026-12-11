@@ -269,7 +269,15 @@ struct app {
     uint32_t build; int stale;             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
     uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; } pic[PH_MAXPICS];   // stage: a new generation arriving
+    int npics; struct pic {
+        uint64_t key;
+        uint32_t size, ngot;
+        uint16_t w, h;
+        uint8_t fmt, done, gen, clash, repaint;
+        uint8_t *data, *got, *orig, *stage;   // stage: a new generation arriving
+        uint64_t tex, mem, owned_tex;
+        char painted[65];   // digest of the last successful write to mem
+    } pic[PH_MAXPICS];
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
@@ -801,6 +809,39 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->tex == tex && q->mem) return 1; }
     return 0;
 }
+static int pic_paint(struct pic *p, uint64_t mem) {
+    p->painted[0] = 0;   // a failed write may have changed part of the image
+    int rc = dw(mem, p->data, p->size);
+    p->repaint = rc != 0;
+    if (!rc) {
+        struct sha256 hash;
+        sha256_init(&hash);
+        sha256_update(&hash, p->data, p->size);
+        sha256_hex(&hash, p->painted);
+    }
+    return rc;
+}
+static int pic_restore_matches(const struct pic *p) {
+    if (!p->painted[0] || tex_find(p) != p->owned_tex) return 0;
+    uint64_t mem;
+    if (!tex_check(p->owned_tex, p, &mem) || mem != p->mem) return 0;
+
+    struct sha256 hash;
+    _Alignas(4096) uint8_t bytes[4096];
+    char current[65];
+    sha256_init(&hash);
+    for (size_t offset = 0; offset < p->size;) {
+        size_t n = p->size - offset;
+        size_t page = sizeof bytes - (mem + offset) % sizeof bytes;
+        if (n > page) n = page;
+        if (dr(mem + offset, bytes, n)) return 0;
+        sha256_update(&hash, bytes, n);
+        offset += n;
+    }
+    sha256_hex(&hash, current);
+    return !strcmp(current, p->painted) && tex_find(p) == p->owned_tex &&
+           tex_check(p->owned_tex, p, &mem) && mem == p->mem;
+}
 static void pics_tick(double t) {          // every 0.5 s: find each finished picture's texture, paint it, keep it painted
     static double tl; if (t - tl < 0.5 || g_pid < 0) return; tl = t;
     { static double t0; if (!t0) t0 = t; if (t - t0 > 20 && live()) tex_probe(); }
@@ -811,26 +852,47 @@ static void pics_tick(double t) {          // every 0.5 s: find each finished pi
         if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
             if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
             p->tex = 0; continue; }
-        if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
-            uint8_t first[16];
-            if (dr(mem, first, 16)) continue;
-            if (memcmp(first, p->data, 16)) { if (!p->orig) p->orig = malloc(p->size); if (p->orig && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; } }
-            if (!tex_check(p->tex, p, &mem)) continue;   // re-validated right before the write
-            int rc = dw(mem, p->data, p->size); p->mem = mem;
+        if (mem != p->mem || p->tex != p->owned_tex) {   // new texture or backing pixels
+            uint8_t *original = malloc(p->size);
+            if (original && dr(mem, original, p->size)) { free(original); continue; }
+            uint64_t checked;
+            if (!tex_check(p->tex, p, &checked) || checked != mem) { free(original); continue; }
+            free(p->orig);
+            p->orig = original;
+            p->mem = mem;
+            p->owned_tex = p->tex;
+            p->painted[0] = 0;
+            if (original && !memcmp(original, p->data, p->size)) {
+                if (pic_shared(p->key)) { free(p->orig); p->orig = NULL; }
+                p->repaint = 0;
+                continue;
+            }
+            int rc = pic_paint(p, mem);
             L("picture %d of %s -> texture %lx (%ux%u) pixels %lx: rc %d", i, A[k].slug, (unsigned long)p->tex, p->w, p->h, (unsigned long)mem, rc);
             continue;
         }
         uint8_t a[16], b[16]; uint32_t mid = p->size / 2 & ~15u;
-        if (dr(mem, a, 16) || dr(mem + mid, b, 16)) continue;
-        if ((memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) && tex_check(p->tex, p, &mem) && mem == p->mem)
-            L("picture %d of %s painted again (rc %d)", i, A[k].slug, dw(mem, p->data, p->size));
+        if (!p->repaint && (dr(mem, a, 16) || dr(mem + mid, b, 16))) continue;
+        if ((p->repaint || memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) &&
+            tex_check(p->tex, p, &mem) && mem == p->mem)
+            L("picture %d of %s painted again (rc %d)", i, A[k].slug, pic_paint(p, mem));
     }
 }
 static void pics_release(struct app *a) {  // the textures' own pixels back
-    for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i]; uint64_t mem;
+    for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i];
         struct pic *o = pic_shared(p->key) ? pic_other(p->key, a) : NULL;
-        if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // still shown by another app
-        if (g_pid > 0 && p->orig && p->tex && tex_check(p->tex, p, &mem) && mem == p->mem) L("picture %d of %s: texture restored (rc %d)", i, a->slug, dw(mem, p->orig, p->size));
+        if (o) {   // still shown by another app
+            if (!o->orig && p->orig && o->size == p->size && o->w == p->w && o->h == p->h && o->fmt == p->fmt &&
+                (!o->mem || (o->mem == p->mem && o->owned_tex == p->owned_tex))) {
+                o->orig = p->orig;
+                p->orig = NULL;
+                o->mem = p->mem;
+                o->tex = o->owned_tex = p->owned_tex;
+                if (!o->painted[0]) memcpy(o->painted, p->painted, sizeof o->painted);
+            }
+        } else if (g_pid > 0 && p->orig && p->owned_tex && pic_restore_matches(p)) {
+            L("picture %d of %s: texture restored (rc %d)", i, a->slug, dw(p->mem, p->orig, p->size));
+        }
         free(p->data); free(p->got); free(p->orig); free(p->stage); }
     a->npics = 0;
 }
@@ -915,7 +977,7 @@ static void net_poll(double t) {
                     memcpy(dst + m.p.off, m.p.data, m.p.n);
                     if (!p->got[m.p.off / PH_CHUNK]) { p->got[m.p.off / PH_CHUNK] = 1; p->ngot++; }
                     if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, m.p.idx, p->size); }
-                    else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
+                    else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->repaint = 1; }   // painted on the next tick
                 } } break;
         case PH_PING: reply(a, &from, PH_ACK, a->slug, a->token); break;
         case PH_BYE: app_drop((int)(a - A), "stopped"); break;
