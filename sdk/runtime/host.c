@@ -1753,6 +1753,7 @@ static int payload_update(const char *slug, const char *name, const char *elf, c
         }
         snprintf(p, sizeof p, FB_APPS "/%s/stop", slug); unlink(p);
         l->upd = UPD_NONE;
+        l->cm = 0;   // (app.elf is checked again: payload_once's send records it as started)
         if (!strcmp(start, "game")) { L("payload %s: the old copy ended: the new build starts %s", slug, g_pid > 0 ? "now" : "with the next game"); l->game = 0; return 1; }
         int r = elf_send(elf); L("payload %s: %s (sha %.8s -> %.8s)", slug, r ? "update: launch failed" : "updated, restarted", l->was, l->now);
         if (!r) { payload_started(slug, elf); char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(p, sizeof p, FB_APPS "/%s/booted", slug); fb_put(p, t, (size_t)n); }
@@ -1794,7 +1795,7 @@ static int payload_once(const char *slug, const char *elf, struct launch *l) {
         if (g_pid <= 0 || l->game == g_pid || g_guard || wait) return 1;
         l->game = g_pid; l->want = 0;
         if (busy) { L("payload %s: already running (%s): not sent again", slug, run); return 1; }
-        int r = elf_send(elf); L("payload %s: %s for game %d", slug, r ? "launch failed" : "started", (int)g_pid); if (!r) payload_started(slug, elf); return 1;
+        int r = elf_send(elf); L("payload %s: %s for game %d", slug, r ? "launch failed" : "started", (int)g_pid); if (!r) { payload_started(slug, elf); l->cm = 0; } return 1;
     }
     if (wait || (l->tries && !l->want)) return 1;
     if (!strcmp(start, "boot") && g_pid > 0) { if (!l->parked) L("payload %s: the game is running, starts once it closes", slug); l->parked = 1; return 1; }   // (before the next game: not mid-game)

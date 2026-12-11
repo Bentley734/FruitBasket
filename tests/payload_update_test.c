@@ -79,6 +79,8 @@ int main(void) {
     CHECK(payload_update("x", "X", elf, "game", "clean", "live", "udp 1", 1, &l)); CHECK(l.upd == UPD_ENDING && !notes);
     CHECK(payload_update("x", "X", elf, "game", "clean", "live", "udp 1", 0, &l)); CHECK(l.upd == UPD_NONE && l.game == 0 && !sends);   // (payload_once sends it for this game)
     CHECK(strstr(lastlog, "starts now") != NULL);
+    payload_started("x", elf);   // (payload_once sends it: the new build is recorded as started)
+    CHECK(!payload_update("x", "X", elf, "game", "clean", "live", "udp 1", 1, &l)); CHECK(l.upd == UPD_NONE);   // the new one runs: not replaced again
 
     printf("live, no stop, game running: the new build takes over itself\n");
     write_elf("build F3", 1800); memset(&l, 0, sizeof l); sends = 0;
