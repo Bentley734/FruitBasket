@@ -1199,6 +1199,17 @@ static void vpage_set(int n, const char *why) {
 // (ui.focus_on_enter) bound to the page value itself ran before its page was shown and took nothing (the tab bar did)
 static void vpage_force(void) { g_iset[8] = g_iset[10] = 0; set_int(8, g_vpage); set_int(10, g_vpage); g_ftime = phone_now() + FDELAY; g_fphase = 0; }
 #define FPAGE_NONE 127   // (ui.focus_on_enter: every setFocus's index past its children)
+// phoned/nc: the always-on hook's state for apps and tests, every 5 s while it is on: "<calls/s> <done> <who> <via>
+// <8 script ids seen>" (CTL NCBEAT, NCDONE, NCWHO, NCVIA, NCSEEN). Logged when it first moves.
+static void nc_tick(double t) {
+    static double tl; static uint32_t lb; static int said;
+    if (!g_nt || !(g_hmask >> H_PP & 1) || t - tl < 5) return;
+    uint32_t v[12]; if (dr(CTL + 0xe74, v, 4) || dr(CTL + 0xe6c, v + 1, 8) || dr(CTL + 0xed8, v + 3, 4) || dr(CTL + 0xe78, v + 4, 32)) return;
+    double rate = tl > 0 ? (double)(uint32_t)(v[0] - lb) / (t - tl) : 0; tl = t; lb = v[0];
+    if (rate > 0 && !said++) L("always-on hook live: %.0f calls/s", rate);
+    char b[200]; int n = snprintf(b, sizeof b, "%.0f %u %u %u %u %u %u %u %u %u %u %u\n", rate, v[3], v[1], v[2], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+    fb_put(PDIR "/nc", b, (size_t)n);
+}
 static void fpage_tick(double t) {   // two writes: FPAGE_NONE, then (once that one went out) the page
     if (g_ftime < 0 || t < g_ftime) return;
     if (g_active < 0 || !A[g_active].single) { g_ftime = -1; return; }
@@ -1581,7 +1592,7 @@ int main(void) {
         if (state >= 3) continue;   // 3: fill failed after install. 4: refused before install, leave hooks alone.
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
-        wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);
+        wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); nc_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);
         if (state == 1) {   // the buffer comes with the game's next file load: until then everything else runs as usual (events,
             int r = fill();  // values, focus; screens and pages check the buffer themselves), not just the model and grid steps
             if (r == 0) state = 2; else if (r < 0) { state = 3; continue; } }

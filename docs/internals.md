@@ -154,7 +154,8 @@ After a call, NCWHO holds the script id it ran on, and NCVIA is 2. An app clears
 Pin calls with side effects to one long-lived script. Spawning, hiding, freezing or claiming a ped is done for the
 script the call runs on. A short-lived script cleans these up when it ends, and only the same script can undo them.
 The script id is the game's own (`0x561a70`): `fs:[0] - 0x180 → +8 → +0x350`. `phoned/version` lists `nc` when the
-running phoned has the PP cave.
+running phoned has the PP cave. While the PP hook is on, phoned writes `phoned/nc` every 5 s with: calls/s, NCDONE,
+NCWHO, NCVIA and the 8 NCSEEN ids.
 
 The PP hook has its own springboard block, SPRING2, with its own SBIN2 and SBEN2. A 0.2 phoned that takes over a game
 hooked by 0.1.1 adds it while the game runs. It writes the code first, then the springboard, then the site, with
