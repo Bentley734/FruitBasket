@@ -50,6 +50,17 @@ make release                          # FruitBasket.elf
 Start with [docs/apps.md](docs/apps.md) and `apps/hello`. More: [pages and tabs](docs/pages.md),
 [payload menus](docs/menus.md), [internals](docs/internals.md).
 
+### Build the phone host on Windows
+
+From the repository root with the PS5 Payload SDK, LLVM-MinGW, NASM, Python, NumPy and Pillow installed, run:
+
+```powershell
+python sdk/tools/build_host_windows.py --sdk C:/path/to/ps5-payload-sdk --llvm C:/path/to/llvm-mingw/bin --nasm C:/path/to/nasm.exe
+```
+
+The script builds the host at `sdk/build/phoned.elf` with the FruitBasket app embedded. It writes the version to
+`sdk/build/phoned.version`. Use `--dev` for the same timestamp suffix as `make DEV=1`.
+
 ## Credits
 
 - saurik's [Cydia](https://github.com/autopear/Cydia), the inspiration
