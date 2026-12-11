@@ -2,8 +2,16 @@
 
 ## 0.2.1
 
-- **The store updates itself.** Apps and payloads released on GitHub (FruityMusic, ps5-mvfg) reach FruitBasket-repo on their own: hourly, or right away when their release asks. Phone apps work too now, not just payloads
-- FruityMusic comes from its GitHub release instead of a local build, so the store and the release serve the same files
+### Added
+- Store updates itself: apps and payloads released on GitHub reach FruitBasket-repo hourly, or at once on release
+- Repo mirrors phone apps from GitHub releases, not just payloads
+
+### Changed
+- FruityMusic comes from its GitHub release instead of a local build
+
+### Fixed
+- Closing an app no longer restores pictures onto textures the game reused ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
+- Picture writes that fail part-way get retried
 
 ## 0.2.0
 

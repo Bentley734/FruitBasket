@@ -359,7 +359,7 @@ struct app {
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
     uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; uint16_t nre; double tre; } pic[PH_MAXPICS];   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
+    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre; char painted[65]; } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
@@ -1021,6 +1021,29 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->key != self->key && q->tex == tex && q->mem) return 1; }
     return 0;
 }
+// A write that fails part-way leaves part of our image: painted is cleared before it and set only after a good one,
+// and the picture is painted again on the next pass (repaint). pics_release puts the game's pixels back only if the
+// texture still maps the memory we painted and holds exactly what we last wrote: the game may have reused it
+// (another image, a reload) - restoring then would overwrite the game's own pixels. (Bentley734, PR #4)
+static int pic_paint(struct pic *p, uint64_t mem) {
+    p->painted[0] = 0;
+    int rc = dw(mem, p->data, p->size);
+    p->repaint = rc != 0;
+    if (!rc) { struct sha256 h; sha256_init(&h); sha256_update(&h, p->data, p->size); sha256_hex(&h, p->painted); }
+    return rc;
+}
+static int pic_restore_matches(const struct pic *p) {
+    uint64_t mem;
+    if (!p->painted[0] || !p->mem || tex_find(p) != p->owned || !tex_check(p->owned, p, &mem) || mem != p->mem) return 0;
+    struct sha256 h; sha256_init(&h); static uint8_t b[4096]; char cur[65];
+    for (uint32_t off = 0; off < p->size; ) {
+        uint32_t n = p->size - off < sizeof b ? p->size - off : (uint32_t)sizeof b;
+        if (dr(mem + off, b, n)) return 0;
+        sha256_update(&h, b, n); off += n;
+    }
+    sha256_hex(&h, cur);
+    return !strcmp(cur, p->painted) && tex_find(p) == p->owned && tex_check(p->owned, p, &mem) && mem == p->mem;
+}
 #define REPAINT_S 5.0
 #define REPAINT_MAX 6
 static void pic_tick(int k, int i) {        // one picture: find its texture, paint it, keep it painted
@@ -1044,7 +1067,7 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
                   : j == g_active ? 1                              // the other app is on screen: theirs
                   : r->mem ? !p->mem || j < k                      // neither: whoever paints it now keeps it
                   : !p->mem && j < k;
-        if (yield) { p->mem = 0; return; }
+        if (yield) { p->mem = 0; p->painted[0] = 0; return; }
         o = r; }
     if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
         uint8_t first[16];
@@ -1054,7 +1077,7 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
         // what is there now may be that app's logo)
         if (!p->orig && memcmp(first, p->data, 16) && !(o && pic_painted_by_other(p, first)) && (p->orig = malloc(p->size)) && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; }
         if (!tex_check(p->tex, p, &mem)) return;   // re-validated right before the write
-        int rc = dw(mem, p->data, p->size); p->mem = mem;
+        int rc = pic_paint(p, mem); p->mem = mem; p->owned = p->tex;
         L("picture %d of %s -> texture %lx (%ux%u) pixels %lx: rc %d", i, A[k].slug, (unsigned long)p->tex, p->w, p->h, (unsigned long)mem, rc);
         return;
     }
@@ -1063,11 +1086,11 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
     // most once per REPAINT_S, and never again after REPAINT_MAX in a row at this address
     uint8_t a[16], b[16]; uint32_t mid = p->size / 2 & ~15u; double now = phone_now();
     if (p->nre >= REPAINT_MAX || now - p->tre < REPAINT_S) return;
-    if (dr(mem, a, 16) || dr(mem + mid, b, 16)) return;
-    if ((memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) && tex_check(p->tex, p, &mem) && mem == p->mem) {
+    if (!p->repaint && (dr(mem, a, 16) || dr(mem + mid, b, 16))) return;
+    if ((p->repaint || memcmp(a, p->data, 16) || memcmp(b, p->data + mid, 16)) && tex_check(p->tex, p, &mem) && mem == p->mem) {
         p->tre = now;
         if (++p->nre == REPAINT_MAX) { L("picture %d of %s: its texture keeps changing under it: not painted again at %lx", i, A[k].slug, (unsigned long)mem); return; }
-        L("picture %d of %s painted again (rc %d)", i, A[k].slug, dw(mem, p->data, p->size));
+        L("picture %d of %s painted again (rc %d)", i, A[k].slug, pic_paint(p, mem));
     }
 }
 static void pics_tick(double t) {          // every 0.5 s a pass over every picture, spread over loop passes (3 ms each) so the
@@ -1085,10 +1108,13 @@ static void pics_tick(double t) {          // every 0.5 s a pass over every pict
     cur = -1;
 }
 static void pics_release(struct app *a) {  // the textures' own pixels back
-    for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i]; uint64_t mem;
+    for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i];
         struct pic *o = pic_other(p->key, a);
         if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // another app's picture takes the texture next
-        if (g_pid > 0 && p->orig && p->tex && tex_check(p->tex, p, &mem) && mem == p->mem) L("picture %d of %s: texture restored (rc %d)", i, a->slug, dw(mem, p->orig, p->size));
+        if (g_pid > 0 && p->orig && p->owned && p->mem) {
+            if (pic_restore_matches(p)) L("picture %d of %s: texture restored (rc %d)", i, a->slug, dw(p->mem, p->orig, p->size));
+            else L("picture %d of %s: not restored (the texture isn't ours any more)", i, a->slug);
+        }
         free(p->data); free(p->got); free(p->orig); free(p->stage); }
     a->npics = 0;
 }
