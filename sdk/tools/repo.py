@@ -37,7 +37,7 @@ INSTALL_SECTION = b'.fruitbasket'
 INSTALL_MAGIC = b'FBAPP\0\r\n'
 INSTALL_HEADER = struct.Struct('<8sII')
 INSTALL_ENTRY = struct.Struct('<IQQ32s')
-INSTALL_PARTS = {1: 'APP_ELF', 2: 'APP_JSON', 3: 'APP_ICON'}
+INSTALL_PARTS = {1: 'APP_ELF', 2: 'APP_JSON', 3: 'APP_ICON', 4: 'INC_ELF', 5: 'INC_JSON'}   # INC_*: a payload the app needs, installed with it
 
 def pack_installer(parts):
     """Return section bytes and {C name: (offset, size)} for embed.py."""
@@ -80,7 +80,7 @@ def extract_installer(elf):
     b = installer_section(elf)
     if len(b) < INSTALL_HEADER.size: raise ValueError('truncated installer TOC')
     magic, version, count = INSTALL_HEADER.unpack_from(b)
-    if magic != INSTALL_MAGIC or version != 1 or count not in (2, 3):
+    if magic != INSTALL_MAGIC or version != 1 or not 2 <= count <= len(INSTALL_PARTS):
         raise ValueError('unsupported installer TOC magic, version or part count')
     end = INSTALL_HEADER.size + count * INSTALL_ENTRY.size
     if end > len(b): raise ValueError('truncated installer TOC entries')
@@ -97,6 +97,10 @@ def extract_installer(elf):
         parts[INSTALL_PARTS[kind]] = data; ranges.append((offset, offset + size + 1))
     if 'APP_ELF' not in parts or 'APP_JSON' not in parts: raise ValueError('missing installer app ELF or JSON')
     if parts['APP_ELF'][:4] != b'\x7fELF': raise ValueError('installer app is not an ELF')
+    if ('INC_ELF' in parts) != ('INC_JSON' in parts): raise ValueError('installer payload needs both its ELF and JSON')
+    if 'INC_ELF' in parts:
+        if parts['INC_ELF'][:4] != b'\x7fELF': raise ValueError('installer payload is not an ELF')
+        if json.loads(parts['INC_JSON']).get('kind') != 'payload': raise ValueError('installer payload has no kind payload')
     return parts
 
 def stanzas(text):
@@ -158,7 +162,9 @@ def app(repo, pk, j, elf, ic):
 
 def install(repo, pk, m, b):
     parts = extract_installer(b)
-    j = json.loads(parts['APP_JSON'])
+    j, elf, icon = json.loads(parts['APP_JSON']), parts['APP_ELF'], parts.get('APP_ICON')
+    if 'INC_JSON' in parts and json.loads(parts['INC_JSON'])['slug'] == m['slug']:   # the payload it carries
+        j, elf, icon = json.loads(parts['INC_JSON']), parts['INC_ELF'], None
     if j['slug'] != m['slug']: raise ValueError('%s: app.json says %s' % (m['slug'], j['slug']))
     if j.get('kind', '') not in ('', 'payload'): raise ValueError('unsupported installer package kind')
     prev = pk.get(m['slug'], {})
@@ -170,8 +176,8 @@ def install(repo, pk, m, b):
                   'Homepage': j.get('homepage', ''), 'Depends': ', '.join(j.get('depends', []))}
         if here:
             prev.update(fields); print('%-12s %-8s (latest release, already here)' % (m['slug'], j['version'])); return
-        return put(repo, pk, j['slug'], j['version'], parts['APP_ELF'], fields)
-    return app(repo, pk, j, None if here else parts['APP_ELF'], parts.get('APP_ICON'))
+        return put(repo, pk, j['slug'], j['version'], elf, fields)
+    return app(repo, pk, j, None if here else elf, icon)
 
 def mirror(repo, pk, m):
     if 'install' in m and 'file' in m:   # local installer, no GitHub request

@@ -47,7 +47,7 @@ Version 1 of the section (all integers little-endian, no padding):
 | 8 | Magic: `46 42 41 50 50 00 0d 0a` (`FBAPP\0\r\n`) |
 | 4 | Version: 1 |
 | 4 | Entry count: 2, or 3 with an icon |
-| 52 per entry | Part type (uint32: 1 app ELF, 2 app.json, 3 icon.bc7), offset (uint64, relative to section start), size (uint64), SHA-256 (32 raw bytes) |
+| 52 per entry | Part type (uint32: 1 app ELF, 2 app.json, 3 icon.bc7, 4 included payload ELF, 5 its app.json; 4 and 5 come together), offset (uint64, relative to section start), size (uint64), SHA-256 (32 raw bytes) |
 | remaining | Part bytes, each followed by a NUL excluded from its size and checksum |
 
 The reader rejects unsupported versions, duplicate/unknown/missing parts, out-of-bounds or overlapping ranges,

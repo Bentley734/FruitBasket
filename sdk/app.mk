@@ -31,11 +31,16 @@ $(B)/$(APP).elf: app.c $(APP_SRCS) $(RT)/client.c $(RT)/phone.h $(RT)/proto.h $(
 $(B)/screen.h $(B)/app_gen.h $(B)/pictures.h $(B)/app.json &: layout.py $(LAYOUT_DEPS) $(RT)/proto.h
 	python3 layout.py $(B)
 
-# installer: the app's payload + app.json + optional icon, also readable by repo.py
+# installer: the app's payload + app.json + optional icon, also readable by repo.py. INCLUDE_ELF + INCLUDE_JSON: a
+# payload the app needs (its ELF and its app.json, "kind": "payload"), carried in the same installer and installed with it
+INCLUDE_ELF ?=
+INCLUDE_JSON ?=
 release: $(B)/install-$(APP).elf
-$(B)/install_gen.h: $(B)/$(APP).elf $(B)/app.json $(SDK_DIR)/tools/embed.py $(SDK_DIR)/tools/repo.py FORCE
-	python3 $(SDK_DIR)/tools/embed.py --installer $@ APP_ELF=$(B)/$(APP).elf APP_JSON=$(B)/app.json $(if $(wildcard $(B)/icon.bc7),APP_ICON=$(B)/icon.bc7)
-$(B)/install-$(APP).elf: $(RT)/install.c $(RT)/proto.h $(B)/app_gen.h $(B)/install_gen.h
+$(B)/install_gen.h: $(B)/$(APP).elf $(B)/app.json $(INCLUDE_ELF) $(INCLUDE_JSON) $(SDK_DIR)/tools/embed.py $(SDK_DIR)/tools/repo.py FORCE
+	python3 $(SDK_DIR)/tools/embed.py --installer $@ APP_ELF=$(B)/$(APP).elf APP_JSON=$(B)/app.json $(if $(wildcard $(B)/icon.bc7),APP_ICON=$(B)/icon.bc7) $(if $(INCLUDE_ELF),INC_ELF=$(INCLUDE_ELF) INC_JSON=$(INCLUDE_JSON))
+$(B)/inc_gen.h: $(INCLUDE_JSON) $(SDK_DIR)/tools/payload.py FORCE
+	python3 $(SDK_DIR)/tools/payload.py --prefix INC $@ $(INCLUDE_JSON)
+$(B)/install-$(APP).elf: $(RT)/install.c $(RT)/proto.h $(B)/app_gen.h $(B)/install_gen.h $(B)/inc_gen.h
 	$(CC) $(CFLAGS) -o $@ $(RT)/install.c -lSceNotification
 
 # send to the console's ELF loader: make send PS5=192.168.1.x

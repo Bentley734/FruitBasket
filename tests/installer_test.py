@@ -165,4 +165,56 @@ class InstallerTest(unittest.TestCase):
             stanza = repo.stanzas((path / 'store/Packages').read_text())[0]
             self.assertEqual((path / 'store' / stanza['Filename']).read_bytes(), self.parts['APP_ELF'])
 
+    def inc_parts(self):
+        j = {'slug': 'radio', 'name': 'Radio', 'version': '0.2', 'kind': 'payload', 'start': 'game',
+             'stop': 'clean', 'running': 'udp 9118', 'update': 'live'}
+        return dict(self.parts, INC_ELF=b'\x7fELFradio', INC_JSON=json.dumps(j).encode()), j
+
+    def test_included_payload_round_trip_and_checks(self):
+        parts, j = self.inc_parts()
+        self.assertEqual(repo.extract_installer(elf(repo.pack_installer(parts)[0])), parts)
+        for drop in ('INC_ELF', 'INC_JSON'):
+            half = {k: v for k, v in parts.items() if k != drop}
+            with self.subTest(missing=drop), self.assertRaisesRegex(ValueError, 'both its ELF and JSON'):
+                repo.extract_installer(elf(repo.pack_installer(half)[0]))
+        bad = dict(parts, INC_JSON=json.dumps(dict(j, kind='')).encode())
+        with self.assertRaisesRegex(ValueError, 'kind payload'): repo.extract_installer(elf(repo.pack_installer(bad)[0]))
+
+    def test_one_installer_gives_both_packages(self):
+        parts, j = self.inc_parts()
+        one = elf(repo.pack_installer(parts)[0])
+        app_only = elf(repo.pack_installer({k: v for k, v in parts.items() if not k.startswith('INC_')})[0])
+        radio_only = elf(repo.pack_installer({'APP_ELF': parts['INC_ELF'], 'APP_JSON': parts['INC_JSON']})[0])
+        with tempfile.TemporaryDirectory() as root:
+            both, apart = {}, {}
+            for slug in ('test', 'radio'): repo.install(root + '/one', both, {'slug': slug}, one)
+            repo.install(root + '/two', apart, {'slug': 'test'}, app_only)
+            repo.install(root + '/two', apart, {'slug': 'radio'}, radio_only)
+            self.assertEqual(both, apart)
+            self.assertEqual(both['radio']['Update'], 'live'); self.assertEqual(both['test']['Depends'], 'radio')
+            with self.assertRaisesRegex(ValueError, 'app.json says'): repo.install(root + '/one', both, {'slug': 'other'}, one)
+
+    def test_app_installer_writes_included_payload(self):
+        sdk = pathlib.Path(repo.__file__).resolve().parents[1]
+        parts, j = self.inc_parts()
+        with tempfile.TemporaryDirectory() as root:
+            p = pathlib.Path(root); dest = p / 'data'
+            for name, b in (('app.elf', parts['APP_ELF']), ('app.json', parts['APP_JSON']), ('icon.bc7', parts['APP_ICON']),
+                            ('radio.elf', parts['INC_ELF']), ('radio.json', parts['INC_JSON'])): (p / name).write_bytes(b)
+            (p / 'app_gen.h').write_text('#define APP_SLUG "test"\n#define APP_NAME "Test App"\n#define APP_VERSION "0.1"\n')
+            subprocess.run([sys.executable, str(sdk / 'tools/payload.py'), '--prefix', 'INC', str(p / 'inc_gen.h'), str(p / 'radio.json')], check=True)
+            subprocess.run([sys.executable, str(sdk / 'tools/embed.py'), '--installer', str(p / 'install_gen.h'),
+                            'APP_ELF=' + str(p / 'app.elf'), 'APP_JSON=' + str(p / 'app.json'), 'APP_ICON=' + str(p / 'icon.bc7'),
+                            'INC_ELF=' + str(p / 'radio.elf'), 'INC_JSON=' + str(p / 'radio.json')], check=True)
+            (p / 'stubs.c').write_text('int sceNotificationSend(int u, int l, const char *p) { return 0; }\n'
+                                       'int fake_socket(int a, int b, int c) { return -1; }\n')   # (no ELF loader: not started)
+            subprocess.run(['cc', '-Dsocket=fake_socket', '-DFB_ROOT="' + str(dest) + '"', '-I' + str(p), '-I' + str(sdk / 'runtime'),
+                            str(sdk / 'runtime/install.c'), str(p / 'stubs.c'), '-o', str(p / 'install')], check=True)
+            subprocess.run([str(p / 'install')], check=True)
+            for slug, files in (('test', ('app.elf', 'app.json', 'icon.bc7')), ('radio', ('radio.elf', 'radio.json'))):
+                for src, dst in zip(files, ('app.elf', 'app.json', 'icon.bc7')):
+                    self.assertEqual((dest / 'apps' / slug / dst).read_bytes(), (p / src).read_bytes())
+            self.assertFalse((dest / 'apps/radio/icon.bc7').exists())
+            self.assertIn('with Radio 0.2', (dest / 'apps/test/install.log').read_text())
+
 if __name__ == '__main__': unittest.main()

@@ -240,6 +240,22 @@ this SDK first; they have no package TOC. Existing `"app": "myapp.elf"` entries 
 FruitBasket-repo adds each one's latest release by itself: hourly, or at once when the release sends it a
 `repository_dispatch` of type `release`.
 
+An app that needs a payload (FruityMusic and its radio) can carry it in its own installer, so one file installs
+both. Set these in the app's Makefile, before `include .../sdk/app.mk`:
+
+```make
+INCLUDE_ELF := ../radio.elf      # the payload
+INCLUDE_JSON := ../radio.json    # its app.json, "kind": "payload" (as for payload.mk below)
+```
+
+The installer writes the payload into its own folder first (phoned starts it by its usual rules), then the app.
+In `repo/mirrors.json`, give both packages the same installer:
+
+```json
+{"slug": "myapp", "github": "you/myapp", "install": "install-myapp.elf"},
+{"slug": "myapp_radio", "github": "you/myapp", "install": "install-myapp.elf"}
+```
+
 To test the installer mirror without GitHub, add `"file": "/path/to/build/install-myapp.elf"` to the install entry
 in a scratch `mirrors.json`, then run `python3 sdk/tools/repo.py /path/to/scratch-repo --mirrors mirrors.json`.
 This reads that local installer and writes normal repo files; it does not send anything to a console.
