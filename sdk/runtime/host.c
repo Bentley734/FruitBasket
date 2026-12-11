@@ -1148,13 +1148,14 @@ static void app_drop(int k, const char *why) {
 static void vpage_set(int n, const char *why);
 static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && !strncmp(A[k].slug, slug, 24)) return &A[k]; return NULL; }
 static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // a piece of one of the app's pictures
-    if (mp->idx < a->npics) { struct pic *p = &a->pic[mp->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+    if (n >= (ssize_t)offsetof(struct ph_pic, data) && mp->idx < a->npics && ph_pic_chunk_valid(mp, (size_t)n, a->pic[mp->idx].size)) {
+                struct pic *p = &a->pic[mp->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
                 if (mp->gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
                     p->gen = mp->gen; memset(p->got, 0, nch); p->ngot = 0;
                     if (p->done && !p->stage) p->stage = malloc(p->size);
                 }
                 uint8_t *dst = p->done ? p->stage : p->data;
-                if (dst && p->ngot < nch && mp->off % PH_CHUNK == 0 && mp->n <= PH_CHUNK && mp->off + mp->n <= p->size && n >= (ssize_t)(offsetof(struct ph_pic, data) + mp->n)) {
+                if (dst && p->ngot < nch) {
                     memcpy(dst + mp->off, mp->data, mp->n);
                     if (!p->got[mp->off / PH_CHUNK]) { p->got[mp->off / PH_CHUNK] = 1; p->ngot++; }
                     if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }

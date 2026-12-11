@@ -59,6 +59,15 @@ struct ph_scr { struct ph_hdr h; uint32_t off, n; uint8_t data[PH_CHUNK]; };
 struct ph_int { struct ph_hdr h; uint8_t i, pad[3]; int32_t v; };
 struct ph_text { struct ph_hdr h; uint8_t i, pad[3]; char s[PH_TEXTLEN]; };
 struct ph_pic { struct ph_hdr h; uint8_t idx, gen, pad[2]; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
+
+// Each receipt bit covers one complete chunk. The last chunk may be shorter.
+static inline int ph_pic_chunk_valid(const struct ph_pic *chunk, size_t received, uint32_t picture_size) {
+    const size_t header = offsetof(struct ph_pic, data);
+    if (received < header || chunk->off >= picture_size || chunk->off % PH_CHUNK) return 0;
+    const uint32_t remaining = picture_size - chunk->off;
+    const uint32_t expected = remaining < PH_CHUNK ? remaining : PH_CHUNK;
+    return chunk->n == expected && received - header >= expected;
+}
 struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics;   // pics: bit i = picture i arrived
                 uint32_t caps;      // PH_CAP_*: appended (an older host's ack ends before it: caps 0)
                 int32_t game; };    // the game's process id, 0: none (appended in 0.2.0; phone_game_pid, PHONE_EV_GAME)
