@@ -955,7 +955,7 @@ static void wk_poll(uint32_t *seen) {
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
-    m.caps = PH_CAP_EXT;
+    m.caps = PH_CAP_EXT; m.game = g_pid > 0 ? g_pid : 0;
     if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
@@ -1169,6 +1169,7 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
 // (<PDIR>/code, so a phoned taking over keeps it). Nothing is freed until the game closes; the same tag gets its block back.
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_cp[CP_N];
 static int g_cpn, g_cpok; static pid_t g_cppid = -1;
+static uint8_t g_cpimg[CP_HI - CP_LO], g_cpknown[CP_HI - CP_LO];   // cp_write: what phoned last wrote there for this game (lost when phoned restarts: old bytes then)
 #define DP_SIZE 0x10000u
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_dp[CP_N];
 static int g_dpn; static uint64_t g_dpbase; static pid_t g_dppid = -1;
@@ -1185,7 +1186,7 @@ static int cp_used(uint64_t a, uint64_t b) { for (int i = 0; i < g_cpn; i++) if 
 static int cp_session(void) {   // the ledger of this game process: 1 = the pool can be used
     if (g_cppid == g_pid) return g_cpok;
     int mod = cp_module(); if (mod < 0) return 0;   // (not loaded yet: asked again)
-    g_cppid = g_pid; g_cpn = 0; g_cpok = 0;
+    g_cppid = g_pid; g_cpn = 0; g_cpok = 0; memset(g_cpknown, 0, sizeof g_cpknown);
     if (!mod) { L("code space: the game module's code isn't the known build: none to hand out"); return 0; }
     g_cpok = 1;
     char *b = fb_slurp(CODEF, 16384, NULL); int pid = -1;
@@ -1275,22 +1276,52 @@ static int dp_alloc(const char *tag, uint32_t len, uint64_t *out) {
     snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dp[g_dpn].at = a; g_dp[g_dpn].len = len; g_dpn++;
     cp_save(); L("data space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
 }
-static void cp_request(const struct ph_code *q, const struct sockaddr_in *to) {
+// CODEW (fbcode.h fb_code_write): an app's bytes into its block, written by phoned - the only one that knows the game
+// process of the moment (its page tables: g_cr3, found again for each game). Apps never write game code themselves.
+static int cp_write(const char *tag, uint32_t off, const uint8_t *nw, const uint8_t *old, uint32_t n, uint64_t *blk) {
+    if (g_pid <= 0 || !g_cr3) return PH_CODE_NOGAME;
+    if (!n || n > PH_CODEW_MAX || !tag[0]) return PH_CODE_BAD;
+    if (!cp_session()) return PH_CODE_NOPOOL;
+    int b = -1; for (int i = 0; i < g_cpn; i++) if (!strcmp(g_cp[i].tag, tag)) b = i;
+    if (b < 0 || off > g_cp[b].len || n > g_cp[b].len - off) return PH_CODE_NOBLOCK;
+    uint64_t a = g_cp[b].at + off; uint32_t x0 = (uint32_t)(a - CP_LO); *blk = g_cp[b].at;
+    static uint8_t cur[PH_CODEW_MAX];
+    if (prw(a, cur, n, 0)) return PH_CODE_WRITE;
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t c = cur[i], ud = (off + i) & 1 ? 0x0b : 0x0f;   // (blocks are 64-aligned: ud2 at even offsets)
+        if (c == nw[i] || c == ud || (g_cpknown[x0 + i] && c == g_cpimg[x0 + i]) || (old && c == old[i])) continue;
+        L("code space: %s +%#x (%u bytes): refused, byte %u is %02x (not filler, ours or the old one)", tag, off, n, i, c); return PH_CODE_BUSY;
+    }
+    if (!memcmp(cur, nw, n)) { memcpy(g_cpimg + x0, nw, n); memset(g_cpknown + x0, 1, n); return PH_CODE_OK; }   // (already there)
+    if (prw(a, (void *)nw, n, 1) || prw(a, cur, n, 0) || memcmp(cur, nw, n)) { L("code space: %s +%#x (%u bytes): the write didn't take", tag, off, n); return PH_CODE_WRITE; }
+    memcpy(g_cpimg + x0, nw, n); memset(g_cpknown + x0, 1, n);
+    L("code space: wrote %u bytes at %#lx (%s +%#x)", n, (unsigned long)a, tag, off); return PH_CODE_OK;
+}
+static void cp_request(const struct ph_code *q, ssize_t qn, const struct sockaddr_in *to) {
     char tag[32]; memcpy(tag, q->tag, sizeof tag); tag[sizeof tag - 1] = 0;
     struct ph_codeack m; memset(&m, 0, sizeof m); uint64_t at = 0;
-    m.status = q->h.type == PH_DATA ? dp_alloc(tag, q->len, &at) : cp_alloc(tag, q->len, q->near, &at); m.addr = at; m.len = q->len;
-    if (m.status) L("%s space: %s (%u bytes): refused (%d)", q->h.type == PH_DATA ? "data" : "code", tag, q->len, m.status);
+    if (q->h.type == PH_CODEW) {
+        const struct ph_codew *w = (const struct ph_codew *)q; int o = w->flags & PH_CODEW_OLD;
+        uint32_t n = w->n; size_t need = offsetof(struct ph_codew, data) + (size_t)n * (o ? 2 : 1);
+        m.status = qn < (ssize_t)offsetof(struct ph_codew, data) || n > (o ? PH_CODEW_MAX / 2 : PH_CODEW_MAX) || (size_t)qn < need ? PH_CODE_BAD
+                 : cp_write(tag, w->off, w->data, o ? w->data + n : NULL, n, &at);
+        m.len = n; if (m.status && m.status != PH_CODE_BUSY) L("code space: write to %s (%u bytes): refused (%d)", tag, n, m.status);
+    } else {
+        m.status = q->h.type == PH_DATA ? dp_alloc(tag, q->len, &at) : cp_alloc(tag, q->len, q->near, &at); m.len = q->len;
+        if (m.status) L("%s space: %s (%u bytes): refused (%d)", q->h.type == PH_DATA ? "data" : "code", tag, q->len, m.status);
+    }
+    m.addr = at; m.game = g_pid > 0 ? g_pid : 0;
     m.h.type = PH_CODEACK; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = q->h.token; memcpy(m.h.slug, q->h.slug, sizeof m.h.slug); memcpy(m.tag, tag, sizeof tag);
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
 static void net_poll(double t) {
-    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; struct ph_code c; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
+    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; struct ph_code c; struct ph_codew w; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
     for (int guard = 0; guard < 64; guard++) {
         fl = sizeof from; ssize_t n = recvfrom(g_sock, &m, sizeof m, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
         if (n < (ssize_t)sizeof(struct ph_hdr) || m.h.ver != PH_VER) return;
         m.h.slug[sizeof m.h.slug - 1] = 0;
-        if (m.h.type == PH_CODE || m.h.type == PH_DATA) { if (n >= (ssize_t)sizeof(struct ph_code)) cp_request(&m.c, &from); continue; }   // (any payload: no registration)
+        if (m.h.type == PH_CODE || m.h.type == PH_DATA || m.h.type == PH_CODEW) { if (n >= (ssize_t)sizeof(struct ph_code) || m.h.type == PH_CODEW) cp_request(&m.c, n, &from); continue; }   // (any payload: no registration)
         struct app *a = app_find(m.h.slug);
         if (m.h.type == PH_REG && n >= (ssize_t)PH_REG_V3) {
             if (a && a->token == m.h.token) { a->heard = t; a->addr = from; reply(a, &from, PH_ACK, a->slug, a->token); continue; }
@@ -1863,6 +1894,7 @@ int main(void) {
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
                 g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
                 set_int(3, 0); card_update();   // values again for the new session
+                for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) reply(&A[k], &A[k].addr, PH_ACK, A[k].slug, A[k].token);   // apps: the game changed (ack.game: PHONE_EV_GAME) now, not at their next ping
                 seen_reset(); if (p < 0) pending_apply("the game closed");   // (with a game: pending_live, once you left FruitBasket)
                 if (p < 0) continue;
                 g_cr3 = proc_cr3(p); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }

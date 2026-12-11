@@ -37,7 +37,7 @@
 #define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
 #define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
 
-enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA,   // app -> host
+enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET, PH_CODEACK };                         // host -> app
 
 struct ph_hdr { uint8_t type, ver; uint16_t len; uint32_t token; char slug[24]; };   // token: this run of the app
@@ -60,8 +60,10 @@ struct ph_int { struct ph_hdr h; uint8_t i, pad[3]; int32_t v; };
 struct ph_text { struct ph_hdr h; uint8_t i, pad[3]; char s[PH_TEXTLEN]; };
 struct ph_pic { struct ph_hdr h; uint8_t idx, gen, pad[2]; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
 struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics;   // pics: bit i = picture i arrived
-                uint32_t caps; };   // PH_CAP_*: appended (an older host's ack ends before it: caps 0)
+                uint32_t caps;      // PH_CAP_*: appended (an older host's ack ends before it: caps 0)
+                int32_t game; };    // the game's process id, 0: none (appended in 0.2.0; phone_game_pid, PHONE_EV_GAME)
 #define PH_ACK_V3 offsetof(struct ph_ack, caps)
+#define PH_ACK_V4 offsetof(struct ph_ack, game)   // an ack with caps, without the game
 struct ph_event { struct ph_hdr h; uint8_t ev, pad[3]; };
 
 // Code space in the game for any payload (FruitBasket 0.2; fbcode.h): CODE asks for len bytes of executable game memory
@@ -71,6 +73,18 @@ struct ph_event { struct ph_hdr h; uint8_t ev, pad[3]; };
 // DATA (same message, near unused): len bytes of writable game memory (16-aligned, zeroed when new), out of a block of
 // the game's own heap phoned gets once per game process; same tag, same block, until the game closes.
 struct ph_code { struct ph_hdr h; char tag[32]; uint32_t len, pad; uint64_t near; };
-struct ph_codeack { struct ph_hdr h; char tag[32]; uint64_t addr; uint32_t len; int32_t status; };
+struct ph_codeack { struct ph_hdr h; char tag[32]; uint64_t addr; uint32_t len; int32_t status;
+                    int32_t game, pad; };   // the game process the answer is for (appended in 0.2.0: fbcode.h's *game)
+#define PH_CODEACK_V1 offsetof(struct ph_codeack, game)
+// CODEW: phoned writes n bytes at off into the block of tag (this game process's, from CODE), through the game's page
+// tables (the protection isn't changed), and reads them back. Each byte replaced must be the block's ud2 filler, the
+// byte phoned last wrote there for this game, the new byte itself, or (flags PH_CODEW_OLD: n old bytes follow the new
+// ones) the old byte given. CODEACK answers: addr = the block's start, len = n. One message: up to PH_CODEW_MAX bytes
+// (half with old bytes); fbcode.h's fb_code_write sends a longer one in pieces.
+#define PH_CODEW_OLD 1
+#define PH_CODEW_MAX PH_CHUNK
+struct ph_codew { struct ph_hdr h; char tag[32]; uint32_t off, n, flags, pad; uint8_t data[PH_CODEW_MAX]; };
 enum { PH_CODE_OK = 0, PH_CODE_NOGAME, PH_CODE_NOPOOL, PH_CODE_FULL, PH_CODE_FAR, PH_CODE_BAD,
+       PH_CODE_NOBLOCK, PH_CODE_BUSY, PH_CODE_WRITE,   // CODEW: no such block in this game (or past its end) / bytes there not
+                                                       // filler, ours or old / the write or its read-back failed
        PH_CODE_NOHOST = -1, PH_CODE_OLDHOST = -2 };   // (the last two: fbcode.h's, no answer / a host without it)

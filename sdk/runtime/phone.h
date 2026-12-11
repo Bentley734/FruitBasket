@@ -21,6 +21,8 @@ void app_tick(double now);       // ~10 times a second (PHONE_TICK_S, client.c)
 void app_event(int ev);          // a button posted one of the app's events (EV_* in app_gen.h, from layout.py), or with
                                  // App(card_controls=True) one of the card's buttons: PHONE_EV_CARD_PREV / _PLAYPAUSE / _NEXT
 enum { PHONE_EV_CARD_PREV = 0xF0, PHONE_EV_CARD_PLAYPAUSE, PHONE_EV_CARD_NEXT };   // (= PH_EV_CARD + 0..2)
+#define PHONE_EV_GAME 0xF8             // event: the game's process changed (closed, or a new one: phone_game_pid()) - drop
+                                       // whatever you kept of the old one (addresses, page tables, your hooks' state)
 #define PHONE_EV_PAGE(n) (0xE0 + (n))
 #define PHONE_EV_LEFT 0x80             // ev = PHONE_EV_LEFT | i: Left on an adjustable row (ui.adjustable) of event i;
 #define PHONE_EV_IS_LEFT(ev) ((ev) >= 0x80 && (ev) < 0xE0)   // Right / Cross give plain i   // event: page n (0 = the first screen) was put on screen (e.g. fill its list)
@@ -55,6 +57,9 @@ void phone_variant(int v);                 // with @app.variant: 1 = register th
 uint64_t phone_code_alloc(const char *tag, uint32_t len, uint64_t near);   // executable space in the game for the app's
                                            // own hooks (fbcode.h: rules, PH_CODE_* in phone_code_status()); 0: none. FruitBasket 0.2
 uint64_t phone_data_alloc(const char *tag, uint32_t len);   // writable game memory for the app's caves' data (fbcode.h); 0: none
-int phone_code_status(void);               // the last phone_code_alloc's / phone_data_alloc's PH_CODE_* (proto.h)
+int phone_code_write(const char *tag, uint32_t off, const void *bytes, uint32_t n, const void *old);   // your code into
+                                           // your block (phoned writes it: fbcode.h fb_code_write); PH_CODE_OK or PH_CODE_*
+int phone_code_status(void);               // the last phone_code_alloc's / _write's / phone_data_alloc's PH_CODE_* (proto.h)
+int phone_game_pid(void);                  // the game's process id (0: none; from the host, ~1 s), PHONE_EV_GAME when it changes
 int phone_trigger(const char *name);       // <dir>/<name> exists: delete it and return 1 (handy for tests)
 // triggers the client handles: <dir>/stop (leave the phone and exit)

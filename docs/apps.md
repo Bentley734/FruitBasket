@@ -184,6 +184,8 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_card_show(on)` | show (1, default) or hide (0) the card app's card on the home screen |
 | `phone_code_alloc(tag, len, near)` | executable space in the game for the app's own hooks: an address, or 0 (`phone_code_status()`). Same tag, same block for the game's run. Rules: `fbcode.h`. 0.2 hosts |
 | `phone_data_alloc(tag, len)` | writable game memory for those hooks' data (zeroed, 16-aligned), same tag same block: never fixed `.bss` places (other mods keep their state there). 0.2 hosts |
+| `phone_code_write(tag, off, bytes, n, old)` | phoned writes your code into your block (never write game code yourself: a page-table root from an earlier game process writes nowhere). Each byte replaced must be ud2 filler, phoned's last write there or the same byte; `old` (or NULL): the bytes you wrote before, after phoned restarted. `PH_CODE_OK` or `PH_CODE_*`. 0.2 hosts |
+| `phone_game_pid()` | the game's process id (0: none). `PHONE_EV_GAME` comes when it changes: drop what you kept of the old game. 0.2 hosts |
 | `phone_log(fmt, ...)` | write to `/data/fruitbasket/apps/<slug>/<slug>.log` |
 | `phone_trigger(name)` | 1 once if the file `<dir>/<name>` exists, which is then deleted |
 | `phone_require(i, met)` | requirement `i` of `requires` is there or not. Missing for 3 s: the Needs screen replaces the app's screens. Never reported: met |
@@ -191,7 +193,7 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_needs()` | 1 while the Needs screen is up |
 
 Extra events: `PHONE_EV_PAGE(n)` when page n comes on screen, `PHONE_EV_CARD_PREV` / `_PLAYPAUSE` / `_NEXT` from the
-card, and `ev | PHONE_EV_LEFT` for Left on an adjustable row.
+card, `PHONE_EV_GAME` when the game process changes, and `ev | PHONE_EV_LEFT` for Left on an adjustable row.
 
 The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 

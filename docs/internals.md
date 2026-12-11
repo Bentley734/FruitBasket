@@ -215,6 +215,13 @@ mapped at `0x801a0000`: its code ends at `0x805ac04e` (phoned checks its last 16
 - The same tag in the same game process gets the same block back. The ledger is `<phoned>/code` (`pid`, then
   `address length tag`), so a phoned taking over keeps it. Nothing is freed until the game closes.
 - Code there is execute-only: data goes in writable game memory, not in the block.
+- `PH_CODEW` (tag, offset, bytes, optional old bytes) → `PH_CODEACK`: phoned writes into the block of that tag in
+  this game process, through its own page tables of the game (found again for each game: an app's kept page-table
+  root goes stale when the game restarts), without changing the protection, and reads it back. A byte is replaced
+  only if it is ud2 filler, what phoned last wrote there this game, the same byte, or the old byte sent; else
+  `PH_CODE_BUSY` and nothing is written. `fb_code_write` sends long images in pieces.
+- Acks carry the game's process id (`ph_ack.game`, `ph_codeack.game`); phoned acks every app at once when it changes,
+  and the client turns a change into `PHONE_EV_GAME` (`phone_game_pid()`; payloads: `fb_game_pid()`).
 
 Data (`fb_data_alloc`, `phone_data_alloc`, `PH_DATA`): no fixed "free" area of the game's writable memory is proven
 unused (VI-Patch and frame generation keep their state at the end of the eboot's `.bss`), so phoned gets 64 KB of the

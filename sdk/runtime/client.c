@@ -64,6 +64,13 @@ uint64_t phone_data_alloc(const char *tag, uint32_t len) {
     if (at) phone_log("data space %s: %u bytes at %#lx", tag, len, (unsigned long)at); else phone_log("data space %s: none (%s)", tag, fb_code_err(g_codest));
     return at;
 }
+int phone_code_write(const char *tag, uint32_t off, const void *bytes, uint32_t n, const void *old) {
+    g_codest = fb_code_write(tag, off, bytes, n, old);
+    if (g_codest) phone_log("code space %s: writing %u bytes at +%#x: %s", tag, n, off, fb_code_err(g_codest));
+    return g_codest;
+}
+static int g_game, g_gameknown;   // the game process (the host's ack): PHONE_EV_GAME when it changes
+int phone_game_pid(void) { return g_game; }
 int phone_trigger(const char *name) {
     char p[160]; snprintf(p, sizeof p, DIR "/%s", name); struct stat st;
     if (stat(p, &st)) return 0; unlink(p); return 1;
@@ -205,7 +212,12 @@ static void rx(void) {
         if (n < (ssize_t)sizeof(struct ph_hdr)) return;
         if (m.h.ver != PH_VER || m.h.token != g_token || strncmp(m.h.slug, APP_SLUG, sizeof m.h.slug)) continue;
         if (m.h.type == PH_ACK && n >= (ssize_t)PH_ACK_V3) {
-            uint32_t caps = n >= (ssize_t)sizeof m.a ? m.a.caps : 0;   // (an older host: none)
+            uint32_t caps = n >= (ssize_t)PH_ACK_V4 ? m.a.caps : 0;   // (an older host: none)
+            if (n >= (ssize_t)sizeof m.a) {   // the game's process (FruitBasket 0.2.0's hosts): a new one -> PHONE_EV_GAME
+                int was = g_game; g_game = m.a.game;
+                if (g_gameknown && g_game != was) { L("the game changed: process %d -> %d", was, g_game); app_event(PHONE_EV_GAME); g_evs++; }
+                g_gameknown = 1;
+            }
             if (!g_capsknown || caps != g_caps) { L("host caps %x", caps); g_caps = caps; g_capsknown = 1; }
             if (APP_REQ_HOST >= 0) {   // (the app starts on its Needs screen: its own needs PhoneExt, which an older host lacks)
                 phone_require(APP_REQ_HOST, !!(caps & PH_CAP_EXT));

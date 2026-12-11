@@ -66,11 +66,26 @@ int main(void) {
     CHECK(dp_alloc("big", 0x10000, &z) == PH_CODE_FULL);
     CHECK(cp_alloc("huge", 0x1000, 0, &d) == 0 && d + 0x1000 <= 0x805ae000);
     CHECK(cp_alloc("huge2", 0x1000, 0, &d) == PH_CODE_FULL);   /* phoned's own 8 KB at the top: never handed out */
+    /* writes: phoned writes an app's bytes into its block */
+    static const uint8_t img1[8] = {0x48,0x31,0xc0,0xc3,0x90,0x90,0x90,0x90}, img2[8] = {0xb8,1,0,0,0,0xc3,0x90,0x90};
+    CHECK(cp_write("ps.spawn", 0, img1, NULL, 8, &d) == 0 && d == a && !memcmp(M(a), img1, 8) && M(a)[8] == 0x0f);
+    CHECK(cp_write("ps.spawn", 0, img2, NULL, 8, &d) == 0 && !memcmp(M(a), img2, 8));      /* over its own last write */
+    CHECK(cp_write("ps.spawn", 0, img2, NULL, 8, &d) == 0);                                /* the same bytes again */
+    CHECK(cp_write("ps.spawn", 9, img1, NULL, 8, &d) == 0 && !memcmp(M(a + 9), img1, 8));   /* odd offset: filler 0b 0f .. */
+    CHECK(cp_write("ps.spawn", 234, img1, NULL, 8, &d) == PH_CODE_NOBLOCK);                /* past the block's end */
+    CHECK(cp_write("nope", 0, img1, NULL, 8, &d) == PH_CODE_NOBLOCK);
+    M(b)[3] = 0xe9;                                                                       /* someone else's byte in ps.guard */
+    CHECK(cp_write("ps.guard", 0, img1, NULL, 8, &d) == PH_CODE_BUSY && M(b)[0] == 0x0f);  /* refused: nothing written */
+    uint8_t seen[8]; memcpy(seen, M(b), 8);
+    CHECK(cp_write("ps.guard", 0, img1, seen, 8, &d) == 0 && !memcmp(M(b), img1, 8));      /* with the old bytes: taken */
     int n = g_cpn; g_cppid = -1; g_dppid = -1;                         /* a phoned taking over: the ledger file */
+    CHECK(cp_write("ps.spawn", 0, img1, NULL, 8, &d) == PH_CODE_BUSY);                     /* its last write isn't known to the new one */
+    CHECK(cp_write("ps.spawn", 0, img1, img2, 8, &d) == 0 && !memcmp(M(a), img1, 8));      /* ... unless the app gives it */
     CHECK(cp_alloc("ps.guard", 120, 0, &d) == 0 && d == b && g_cpn == n);
     CHECK(dp_alloc("ps.refs", 0x20, &z) == 0 && z == y && g_ncalls == 1);
     CHECK(dp_alloc("ps.flags", 0x18, &z) == 0 && z == HEAP + 0x190);
     g_pid = 6; g_nc_ok = 0;                                            /* a new game, its hook not running yet */
+    CHECK(cp_write("ps.guard", 0, img1, NULL, 8, &d) == PH_CODE_NOBLOCK);                  /* the old game's block: not this game's */
     CHECK(cp_alloc("ps.guard", 120, 0, &d) == 0 && g_cpn == 1);
     CHECK(dp_alloc("ps.refs", 0x20, &z) == PH_CODE_NOPOOL);
     g_nc_ok = 1; CHECK(dp_alloc("ps.refs", 0x20, &z) == 0 && z == HEAP && g_ncalls == 2);
