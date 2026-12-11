@@ -69,6 +69,11 @@ int phone_code_write(const char *tag, uint32_t off, const void *bytes, uint32_t 
     if (g_codest) phone_log("code space %s: writing %u bytes at +%#x: %s", tag, n, off, fb_code_err(g_codest));
     return g_codest;
 }
+int phone_rodata_write(const char *tag, uint64_t addr, const void *bytes, const void *old, uint32_t n) {
+    g_codest = fb_rodata_write(tag, addr, bytes, old, n);
+    if (g_codest) phone_log("rodata %s: %u bytes at %#lx: %s", tag, n, (unsigned long)addr, fb_code_err(g_codest));
+    return g_codest;
+}
 static int g_game, g_gameknown;   // the game process (the host's ack): PHONE_EV_GAME when it changes
 int phone_game_pid(void) { return g_game; }
 int phone_trigger(const char *name) {

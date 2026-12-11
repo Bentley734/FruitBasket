@@ -59,6 +59,9 @@ uint64_t phone_code_alloc(const char *tag, uint32_t len, uint64_t near);   // ex
 uint64_t phone_data_alloc(const char *tag, uint32_t len);   // writable game memory for the app's caves' data (fbcode.h); 0: none
 int phone_code_write(const char *tag, uint32_t off, const void *bytes, uint32_t n, const void *old);   // your code into
                                            // your block (phoned writes it: fbcode.h fb_code_write); PH_CODE_OK or PH_CODE_*
+int phone_rodata_write(const char *tag, uint64_t addr, const void *bytes, const void *old, uint32_t n);   // 1..64 bytes
+                                           // of the game's read-only data (a vtable entry), by phoned, if they're old now
+                                           // (fbcode.h fb_rodata_write); PH_CODE_OK or PH_CODE_*
 int phone_code_status(void);               // the last phone_code_alloc's / _write's / phone_data_alloc's PH_CODE_* (proto.h)
 int phone_game_pid(void);                  // the game's process id (0: none; from the host, ~1 s), PHONE_EV_GAME when it changes
 int phone_trigger(const char *name);       // <dir>/<name> exists: delete it and return 1 (handy for tests)

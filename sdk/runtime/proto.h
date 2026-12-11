@@ -37,7 +37,7 @@
 #define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
 #define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
 
-enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW,   // app -> host
+enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW, PH_RODATAW,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET, PH_CODEACK };                         // host -> app
 
 struct ph_hdr { uint8_t type, ver; uint16_t len; uint32_t token; char slug[24]; };   // token: this run of the app
@@ -84,7 +84,14 @@ struct ph_codeack { struct ph_hdr h; char tag[32]; uint64_t addr; uint32_t len; 
 #define PH_CODEW_OLD 1
 #define PH_CODEW_MAX PH_CHUNK
 struct ph_codew { struct ph_hdr h; char tag[32]; uint32_t off, n, flags, pad; uint8_t data[PH_CODEW_MAX]; };
+// RODATAW: phoned writes n (1..64) bytes at addr in the game's read-only data (the eboot's .rodata and its
+// read-only-after-load data: vtables, tables; never code), if the bytes there now are old (compare and write) - the
+// same bytes are taken as done. A range another tag has patched this game is refused (PH_CODE_BUSY), and writing the
+// original bytes back ends a patch. CODEACK answers (addr, len = n). Patches last until the game closes.
+#define PH_RODATA_MAX 64
+struct ph_rodataw { struct ph_hdr h; char tag[32]; uint64_t addr; uint32_t n, pad; uint8_t data[PH_RODATA_MAX], old[PH_RODATA_MAX]; };
 enum { PH_CODE_OK = 0, PH_CODE_NOGAME, PH_CODE_NOPOOL, PH_CODE_FULL, PH_CODE_FAR, PH_CODE_BAD,
        PH_CODE_NOBLOCK, PH_CODE_BUSY, PH_CODE_WRITE,   // CODEW: no such block in this game (or past its end) / bytes there not
                                                        // filler, ours or old / the write or its read-back failed
+       PH_CODE_RANGE,   // RODATAW: not (all) in the game's read-only data
        PH_CODE_NOHOST = -1, PH_CODE_OLDHOST = -2 };   // (the last two: fbcode.h's, no answer / a host without it)

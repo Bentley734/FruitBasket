@@ -12,7 +12,7 @@
 #define CTL 0xE7C2000ull
 #define HEAP 0x20000000ull
 static pid_t g_pid = 5; static uint64_t g_cr3 = 1;
-static uint8_t mem[0x805b0000 - 0x805ac000], ctl[0x1000], heap[0x10000], modhead[0x40];
+static uint8_t mem[0x805b0000 - 0x805ac000], ctl[0x1000], heap[0x10000], modhead[0x40], ro[0x100];   /* ro: 0xA5BDF80.. (a vtable) */
 static int allz(const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) if (b[i]) return 0; return 1; }
 static int g_nc_ok = 1, g_ncalls;
 static uint8_t *M(uint64_t a) {
@@ -20,6 +20,7 @@ static uint8_t *M(uint64_t a) {
     if (a >= CTL && a < CTL + 0x1000) return ctl + (a - CTL);
     if (a >= 0x801a0000 && a < 0x801a0040) return modhead + (a - 0x801a0000);
     if (a >= HEAP && a < HEAP + 0x10000) return heap + (a - HEAP);
+    if (a >= 0xA5BDF80 && a < 0xA5BE080) return ro + (a - 0xA5BDF80);
     printf("bad address %#llx\n", (unsigned long long)a); exit(1);
 }
 static int dr(uint64_t a, void *b, size_t n) { if (a == CTL + 0xe74 && g_nc_ok) (*(uint32_t *)M(a))++; memcpy(b, M(a), n); return 0; }
@@ -78,6 +79,22 @@ int main(void) {
     CHECK(cp_write("ps.guard", 0, img1, NULL, 8, &d) == PH_CODE_BUSY && M(b)[0] == 0x0f);  /* refused: nothing written */
     uint8_t seen[8]; memcpy(seen, M(b), 8);
     CHECK(cp_write("ps.guard", 0, img1, seen, 8, &d) == 0 && !memcmp(M(b), img1, 8));      /* with the old bytes: taken */
+    /* read-only data: compare and write, one owner per range, the original back ends it */
+    remove("tests/build/rodata");
+    uint64_t vt = 0xA5BDFE0 + 0x10, orig = 0x1234567, mine = 0x805ac0c0, other = 0x805ac100, v;
+    memcpy(M(vt), &orig, 8);
+    CHECK(ro_write("ps.save", vt, (uint8_t *)&mine, (uint8_t *)&other, 8) == PH_CODE_BUSY && !memcmp(M(vt), &orig, 8));   /* old isn't there */
+    CHECK(ro_write("ps.save", vt, (uint8_t *)&mine, (uint8_t *)&orig, 8) == 0 && !memcmp(M(vt), &mine, 8) && g_ron == 1);
+    CHECK(ro_write("ps.save", vt, (uint8_t *)&mine, (uint8_t *)&orig, 8) == 0 && g_ron == 1);                         /* again: done */
+    CHECK(ro_write("other", vt, (uint8_t *)&other, (uint8_t *)&mine, 8) == PH_CODE_BUSY && !memcmp(M(vt), &mine, 8));   /* someone else's patch */
+    CHECK(ro_write("other", vt + 4, (uint8_t *)&other, (uint8_t *)&mine, 4) == PH_CODE_BUSY);                           /* overlapping it */
+    CHECK(ro_write("ps.save", 0x93692e0, (uint8_t *)&mine, (uint8_t *)&orig, 8) == PH_CODE_RANGE);                      /* code: never */
+    CHECK(ro_write("ps.save", 0xa2c8ec0 - 4, (uint8_t *)&mine, (uint8_t *)&orig, 8) == PH_CODE_RANGE);                  /* runs past .rodata */
+    CHECK(ro_write("ps.save", 0xEBC6000, (uint8_t *)&mine, (uint8_t *)&orig, 8) == PH_CODE_RANGE);                      /* writable data: the app's own */
+    g_ropid = -1;                                                                                                      /* a phoned taking over: the file */
+    CHECK(ro_write("other", vt, (uint8_t *)&other, (uint8_t *)&mine, 8) == PH_CODE_BUSY && g_ron == 1);
+    CHECK(ro_write("ps.save", vt, (uint8_t *)&orig, (uint8_t *)&mine, 8) == 0 && !memcmp(M(vt), &orig, 8) && g_ron == 0);   /* put back: ended */
+    CHECK(ro_write("other", vt, (uint8_t *)&other, (uint8_t *)&orig, 8) == 0 && (memcpy(&v, M(vt), 8), v == other));     /* free again */
     int n = g_cpn; g_cppid = -1; g_dppid = -1;                         /* a phoned taking over: the ledger file */
     CHECK(cp_write("ps.spawn", 0, img1, NULL, 8, &d) == PH_CODE_BUSY);                     /* its last write isn't known to the new one */
     CHECK(cp_write("ps.spawn", 0, img1, img2, 8, &d) == 0 && !memcmp(M(a), img1, 8));      /* ... unless the app gives it */

@@ -185,6 +185,7 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_code_alloc(tag, len, near)` | executable space in the game for the app's own hooks: an address, or 0 (`phone_code_status()`). Same tag, same block for the game's run. Rules: `fbcode.h`. 0.2 hosts |
 | `phone_data_alloc(tag, len)` | writable game memory for those hooks' data (zeroed, 16-aligned), same tag same block: never fixed `.bss` places (other mods keep their state there). 0.2 hosts |
 | `phone_code_write(tag, off, bytes, n, old)` | phoned writes your code into your block (never write game code yourself: a page-table root from an earlier game process writes nowhere). Each byte replaced must be ud2 filler, phoned's last write there or the same byte; `old` (or NULL): the bytes you wrote before, after phoned restarted. `PH_CODE_OK` or `PH_CODE_*`. 0.2 hosts |
+| `phone_rodata_write(tag, addr, bytes, old, n)` | phoned changes 1..64 bytes of the game's read-only data (a vtable entry, a table) if they're `old` now: no page-table code in apps. Not code, not writable data. One tag owns a range for the game's run; writing the original back ends it. `PH_CODE_RANGE`: not read-only data. 0.2 hosts |
 | `phone_game_pid()` | the game's process id (0: none). `PHONE_EV_GAME` comes when it changes: drop what you kept of the old game. 0.2 hosts |
 | `phone_log(fmt, ...)` | write to `/data/fruitbasket/apps/<slug>/<slug>.log` |
 | `phone_trigger(name)` | 1 once if the file `<dir>/<name>` exists, which is then deleted |

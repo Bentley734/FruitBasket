@@ -21,6 +21,7 @@
 - native calls with the phone closed (NCREQ 4, pinned to a script with NCSID), see docs/internals.md
 - `phone_code_write` / `fb_code_write`: phoned writes your code into your block, no more page-table walking in apps
 - `PHONE_EV_GAME` + `phone_game_pid()`: apps hear when the game restarts, so they can drop stale addresses
+- `phone_rodata_write` / `fb_rodata_write`: phoned patches a few bytes of the game's read-only data (vtables etc.) for you, compare-and-write, one owner per spot
 - code space for apps' own hooks: `phone_code_alloc` / `fbcode.h` (any payload) hands out game code memory nobody else uses, instead of everyone picking spots in the same padding as VI-Patch and co
 - `phone_data_alloc` / `fb_data_alloc` the same for their data, from the game's own heap
 - phoned's own hooks moved out of that padding too, into the same spare code space. They overlapped VI-Patch's Gyro aim, Freecam, Custom radio and Lucia swap code

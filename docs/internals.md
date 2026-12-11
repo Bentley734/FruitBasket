@@ -220,6 +220,11 @@ mapped at `0x801a0000`: its code ends at `0x805ac04e` (phoned checks its last 16
   root goes stale when the game restarts), without changing the protection, and reads it back. A byte is replaced
   only if it is ud2 filler, what phoned last wrote there this game, the same byte, or the old byte sent; else
   `PH_CODE_BUSY` and nothing is written. `fb_code_write` sends long images in pieces.
+- `PH_RODATAW` (tag, address, 1..64 new bytes, the old ones) → `PH_CODEACK`: phoned writes the game's read-only data
+  for an app (vtables, tables), compare-and-write, through its page tables. Only the eboot's read-only ranges
+  (01.002.001's program headers, +0x400000: `.rodata` `0x936c000`–`0xa2c8ec0`, read-only after load
+  `0xa2cc000`–`0xa7f0000`), never code, and only with the game module of the known build. One tag per range for the
+  game's run (`<phoned>/rodata`: `pid`, then `address length tag original-bytes`); the original bytes back end it.
 - Acks carry the game's process id (`ph_ack.game`, `ph_codeack.game`); phoned acks every app at once when it changes,
   and the client turns a change into `PHONE_EV_GAME` (`phone_game_pid()`; payloads: `fb_game_pid()`).
 

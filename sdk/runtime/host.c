@@ -1297,10 +1297,74 @@ static int cp_write(const char *tag, uint32_t off, const uint8_t *nw, const uint
     memcpy(g_cpimg + x0, nw, n); memset(g_cpknown + x0, 1, n);
     L("code space: wrote %u bytes at %#lx (%s +%#x)", n, (unsigned long)a, tag, off); return PH_CODE_OK;
 }
+// RODATAW (fbcode.h fb_rodata_write): a few bytes of the game's read-only data (a vtable entry, a table) changed for
+// an app - by phoned, through its page tables of this game, so apps keep no page-table code. Only in the eboot's
+// read-only data (01.002.001's program headers, +0x400000: .rodata 0x936c000..0xa2c8ec0, read-only after load
+// 0xa2cc000..0xa7f0000), never code; compare and write; one owner per range (<PDIR>/rodata: a phoned taking over keeps
+// it); writing the original back ends the patch.
+#define RO1_LO 0x936c000ull
+#define RO1_HI 0xa2c8ec0ull
+#define RO2_LO 0xa2cc000ull
+#define RO2_HI 0xa7f0000ull
+#define ROF PDIR "/rodata"
+#define RO_N 64
+static struct { char tag[32]; uint64_t at; uint32_t n; uint8_t orig[PH_RODATA_MAX]; } g_ro[RO_N];
+static int g_ron; static pid_t g_ropid = -1;
+static void ro_save(void) {
+    FILE *f = fopen(ROF ".new", "w"); if (!f) return;
+    fprintf(f, "pid %d\n", (int)g_ropid);
+    for (int i = 0; i < g_ron; i++) { fprintf(f, "%lx %u %s ", (unsigned long)g_ro[i].at, g_ro[i].n, g_ro[i].tag); for (uint32_t k = 0; k < g_ro[i].n; k++) fprintf(f, "%02x", g_ro[i].orig[k]); fputc('\n', f); }
+    fclose(f); rename(ROF ".new", ROF);
+}
+static void ro_load(void) {
+    if (g_ropid == g_pid) return;
+    g_ropid = g_pid; g_ron = 0;
+    char *b = fb_slurp(ROF, 32768, NULL); int pid = -1;
+    if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)
+        for (char *l = strchr(b, '\n'); l && g_ron < RO_N; l = strchr(l, '\n')) {
+            l++; unsigned long at; unsigned n; char tag[32], hex[2 * PH_RODATA_MAX + 1];
+            if (sscanf(l, "%lx %u %31s %128s", &at, &n, tag, hex) != 4 || !n || n > PH_RODATA_MAX || strlen(hex) != 2 * n) continue;
+            g_ro[g_ron].at = at; g_ro[g_ron].n = n; snprintf(g_ro[g_ron].tag, sizeof g_ro[g_ron].tag, "%s", tag);
+            for (unsigned k = 0; k < n; k++) { unsigned v; sscanf(hex + 2 * k, "%2x", &v); g_ro[g_ron].orig[k] = (uint8_t)v; }
+            g_ron++;
+        }
+    free(b);
+}
+static int ro_write(const char *tag, uint64_t a, const uint8_t *nw, const uint8_t *old, uint32_t n) {
+    if (g_pid <= 0 || !g_cr3) return PH_CODE_NOGAME;
+    if (!n || n > PH_RODATA_MAX || !tag[0] || strchr(tag, ' ') || strchr(tag, '\n')) return PH_CODE_BAD;
+    if (!((a >= RO1_LO && a + n <= RO1_HI) || (a >= RO2_LO && a + n <= RO2_HI))) return PH_CODE_RANGE;
+    if (!cp_session()) return PH_CODE_NOPOOL;   // (the game's module isn't the known build: these ranges may not be either)
+    ro_load();
+    int mine = -1;
+    for (int i = 0; i < g_ron; i++) if (a < g_ro[i].at + g_ro[i].n && g_ro[i].at < a + n) {
+        if (strcmp(g_ro[i].tag, tag)) { L("rodata: %s at %#lx: refused, %s patched it", tag, (unsigned long)a, g_ro[i].tag); return PH_CODE_BUSY; }
+        if (g_ro[i].at != a || g_ro[i].n != n) { L("rodata: %s at %#lx: refused, overlaps its own patch at %#lx", tag, (unsigned long)a, (unsigned long)g_ro[i].at); return PH_CODE_BAD; }
+        mine = i;
+    }
+    uint8_t cur[PH_RODATA_MAX];
+    if (prw(a, cur, n, 0)) return PH_CODE_WRITE;
+    if (memcmp(cur, nw, n)) {
+        if (memcmp(cur, old, n)) { L("rodata: %s at %#lx (%u bytes): refused, the bytes there aren't the old ones", tag, (unsigned long)a, n); return PH_CODE_BUSY; }
+        if (prw(a, (void *)nw, n, 1) || prw(a, cur, n, 0) || memcmp(cur, nw, n)) { L("rodata: %s at %#lx (%u bytes): the write didn't take", tag, (unsigned long)a, n); return PH_CODE_WRITE; }
+        L("rodata: %s wrote %u bytes at %#lx", tag, n, (unsigned long)a);
+    }
+    if (mine < 0 && memcmp(old, nw, n) && g_ron < RO_N) {   // a new patch: its original bytes (the old ones)
+        snprintf(g_ro[g_ron].tag, sizeof g_ro[g_ron].tag, "%s", tag); g_ro[g_ron].at = a; g_ro[g_ron].n = n; memcpy(g_ro[g_ron].orig, old, n); g_ron++; ro_save();
+    } else if (mine >= 0 && !memcmp(nw, g_ro[mine].orig, n)) {   // put back: the patch ends
+        g_ro[mine] = g_ro[--g_ron]; ro_save(); L("rodata: %s at %#lx: back to the game's bytes", tag, (unsigned long)a);
+    }
+    return PH_CODE_OK;
+}
 static void cp_request(const struct ph_code *q, ssize_t qn, const struct sockaddr_in *to) {
     char tag[32]; memcpy(tag, q->tag, sizeof tag); tag[sizeof tag - 1] = 0;
     struct ph_codeack m; memset(&m, 0, sizeof m); uint64_t at = 0;
-    if (q->h.type == PH_CODEW) {
+    if (q->h.type == PH_RODATAW) {
+        const struct ph_rodataw *w = (const struct ph_rodataw *)q;
+        m.status = qn < (ssize_t)sizeof *w ? PH_CODE_BAD : ro_write(tag, w->addr, w->data, w->old, w->n);
+        at = qn < (ssize_t)sizeof *w ? 0 : w->addr; m.len = qn < (ssize_t)sizeof *w ? 0 : w->n;
+        if (m.status && m.status != PH_CODE_BUSY) L("rodata: %s (%u bytes at %#lx): refused (%d)", tag, m.len, (unsigned long)at, m.status);
+    } else if (q->h.type == PH_CODEW) {
         const struct ph_codew *w = (const struct ph_codew *)q; int o = w->flags & PH_CODEW_OLD;
         uint32_t n = w->n; size_t need = offsetof(struct ph_codew, data) + (size_t)n * (o ? 2 : 1);
         m.status = qn < (ssize_t)offsetof(struct ph_codew, data) || n > (o ? PH_CODEW_MAX / 2 : PH_CODEW_MAX) || (size_t)qn < need ? PH_CODE_BAD
@@ -1315,13 +1379,13 @@ static void cp_request(const struct ph_code *q, ssize_t qn, const struct sockadd
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
 static void net_poll(double t) {
-    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; struct ph_code c; struct ph_codew w; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
+    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; struct ph_code c; struct ph_codew w; struct ph_rodataw ro; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
     for (int guard = 0; guard < 64; guard++) {
         fl = sizeof from; ssize_t n = recvfrom(g_sock, &m, sizeof m, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
         if (n < (ssize_t)sizeof(struct ph_hdr) || m.h.ver != PH_VER) return;
         m.h.slug[sizeof m.h.slug - 1] = 0;
-        if (m.h.type == PH_CODE || m.h.type == PH_DATA || m.h.type == PH_CODEW) { if (n >= (ssize_t)sizeof(struct ph_code) || m.h.type == PH_CODEW) cp_request(&m.c, n, &from); continue; }   // (any payload: no registration)
+        if (m.h.type == PH_CODE || m.h.type == PH_DATA || m.h.type == PH_CODEW || m.h.type == PH_RODATAW) { if (n >= (ssize_t)sizeof(struct ph_code) || m.h.type == PH_CODEW || m.h.type == PH_RODATAW) cp_request(&m.c, n, &from); continue; }   // (any payload: no registration)
         struct app *a = app_find(m.h.slug);
         if (m.h.type == PH_REG && n >= (ssize_t)PH_REG_V3) {
             if (a && a->token == m.h.token) { a->heard = t; a->addr = from; reply(a, &from, PH_ACK, a->slug, a->token); continue; }

@@ -83,6 +83,16 @@ static inline int fb_code_write(const char *tag, uint32_t off, const void *bytes
     }
     return st;
 }
+// A few bytes (1..64) of the game's read-only data (a vtable entry, a table) changed by phoned: only where the bytes
+// are old now (compare and write; the new ones already there: done). Not code (fb_code_write), not writable data (write
+// that yourself). One tag owns a range for the game's run (others get PH_CODE_BUSY); write the original bytes back to
+// end your patch. PH_CODE_OK or PH_CODE_* (PH_CODE_RANGE: not in the game's read-only data).
+static inline int fb_rodata_write(const char *tag, uint64_t addr, const void *bytes, const void *old, uint32_t n) {
+    struct ph_rodataw q; memset(&q, 0, sizeof q); q.h.type = PH_RODATAW; strncpy(q.tag, tag, sizeof q.tag - 1);
+    if (!n || n > PH_RODATA_MAX || !bytes || !old) return PH_CODE_BAD;
+    q.addr = addr; q.n = n; memcpy(q.data, bytes, n); memcpy(q.old, old, n);
+    uint64_t at; return fb_space_ask_(&q, sizeof q, &q.h, q.tag, 0, &at);
+}
 // The game process phoned's last answer was for (0: none, or a phoned that doesn't say): a payload that keeps game
 // addresses compares it with the one it had (FruitBasket's apps: phone_game_pid, PHONE_EV_GAME)
 static inline int fb_game_pid(void) { return fb_game_seen_; }
@@ -91,6 +101,6 @@ static inline const char *fb_code_err(int st) {
     case PH_CODE_OK: return "ok"; case PH_CODE_NOGAME: return "the game isn't running"; case PH_CODE_NOPOOL: return "no space (another game build, or for data: phoned's always-on hook isn't running)";
     case PH_CODE_FULL: return "no room left"; case PH_CODE_FAR: return "out of rel32 reach of the hook site"; case PH_CODE_BAD: return "bad request";
     case PH_CODE_NOBLOCK: return "no block of that tag in this game (allocate it first)"; case PH_CODE_BUSY: return "other bytes there (not filler or yours: pass the old bytes)";
-    case PH_CODE_WRITE: return "the write didn't take";
+    case PH_CODE_WRITE: return "the write didn't take"; case PH_CODE_RANGE: return "not in the game's read-only data";
     case PH_CODE_OLDHOST: return "phoned is older than FruitBasket 0.2"; default: return "phoned not running"; }
 }
