@@ -133,12 +133,14 @@ static int parse_packages(char *text, int src, struct pkg *out, int max) {
 // ---- files ----
 static char *slurp(const char *path, size_t max) { return fb_slurp(path, max, NULL); }
 static int host_has(const char *word) {   // the running phoned's abilities (phoned/version: "<version> hot apps", host.c)
-    char run[24] = "", w[2][8] = {"", ""}; char *v = slurp(FB_ROOT "/phoned/version", 64);
-    if (v) { sscanf(v, "%23s %7s %7s", run, w[0], w[1]); free(v); }
-    return !strcmp(w[0], word) || !strcmp(w[1], word);
+    char *v = slurp(FB_ROOT "/phoned/version", 128), *sv = NULL; int has = 0;
+    if (v) { strtok_r(v, " \n", &sv); for (char *w; !has && (w = strtok_r(NULL, " \n", &sv)); ) has = !strcmp(w, word); free(v); }
+    return has;
 }
 static int host_hot(void) { return host_has("hot"); }     // phoned: a newer one takes over while the game runs
 static int host_apps(void) { return host_has("apps"); }   // app updates show at once; FruitBasket's own once you leave it
+static int host_live(void) { return host_has("live"); }   // payloads marked Update: live are swapped mid-game
+static int live_payload(const char *upd) { return !strcmp(upd, "live") && host_live(); }   // swapped mid-game (host.c payload_update)
 #define put fb_put
 static void json_put(FILE *f, const char *key, const char *v, int last) {
     fprintf(f, " \"%s\": \"", key); for (; *v; v++) { if (*v == '"' || *v == '\\') fputc('\\', f); if ((unsigned char)*v >= ' ') fputc(*v, f); }
@@ -249,7 +251,7 @@ static int install_one(const struct pkg *p) {   // 0: installed
     if (!strcmp(p->kind, "payload")) {   // phoned starts it once a boot (<dir>/booted); "boot": not mid-game, from the next boot on
         // (already running - sent by hand, or by an older install: only the package is new; launch() is 0 when sent)
         // (phoned sees app.elf changed under the running copy: it restarts it once the game isn't running - host.c payload_update)
-        if (fb_running(p->running)) { status("%s %s installed \xc2\xb7 %s", p->name, p->version, p->stop[0] || p->update[0] ? "it restarts when the game closes" : "starts after a restart"); return 0; }
+        if (fb_running(p->running)) { status("%s %s installed \xc2\xb7 %s", p->name, p->version, live_payload(p->update) ? "it updates now" : p->stop[0] || p->update[0] ? "close the game to finish" : "restart the PS5 to finish"); return 0; }
         if (strcmp(p->start, "boot") && !launch(path)) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(jp, sizeof jp, "%s/booted", dir); put(jp, t, (size_t)n); fb_started_put(dir, path, h); }
         return 0;
     }
@@ -519,7 +521,10 @@ static int job_pct(const char *slug) {   // the download's percentage if slug is
     uint32_t t = g_total ? g_total : 1; return g_got >= t ? 100 : (int)((uint64_t)g_got * 100 / t);
 }
 static const char *start_text(const char *start) {   // when a payload loads (repo Start)
-    return !strcmp(start, "game") ? "Starts with the game" : !strcmp(start, "boot") ? "Send FruitBasket before the game" : "Loads anytime";
+    return !strcmp(start, "game") ? "Starts with the game" : !strcmp(start, "boot") ? "Loads before the game starts" : "Loads at once";
+}
+static const char *update_text(const char *upd, const char *stop) {   // when a new build replaces a running payload (repo Update / Stop)
+    return live_payload(upd) ? "Updates while you play" : !strcmp(upd, "takeover") || !strcmp(upd, "live") || !strcmp(stop, "clean") || !strcmp(stop, "kill") ? "Updates when the game closes" : "Updates after a PS5 restart";
 }
 static const char *stop_text(const char *stop) { return !strcmp(stop, "clean") ? "Uninstall stops it" : !strcmp(stop, "kill") ? "Off or uninstall ends it" : "Runs until a restart"; }   // (repo Stop)
 // a payload being removed: its stop file (repo Stop: clean), or ended by name (kill). 1: it stops; 0: it runs on
@@ -662,7 +667,8 @@ static void render_details(void) {
     text_if_changed(2, meta);
     // the depiction: DESCRIPTION, WHAT'S NEW (gray headings), a blank line before each
     ADD("%sDESCRIPTION~s~~n~%s", DIM, p && p->desc[0] ? p->desc : "No description");
-    if ((p && !strcmp(p->kind, "payload")) || (in && in->payload)) ADD("~n~Payload \xc2\xb7 %s \xc2\xb7 %s", start_text(p ? p->start : ""), stop_text(p ? p->stop : ""));
+    if ((p && !strcmp(p->kind, "payload")) || (in && in->payload)) ADD("~n~Payload \xc2\xb7 %s \xc2\xb7 %s \xc2\xb7 %s", start_text(p ? p->start : ""), update_text(p ? p->update : "", p ? p->stop : ""), stop_text(p ? p->stop : ""));
+    else if (host_apps() && !(p && !strcmp(p->kind, "host")) && strcmp(g_sel, APP_SLUG)) ADD("~n~Loads at once \xc2\xb7 Updates while you play");
     if (p && p->changes[0]) ADD("~n~~n~%sWHAT'S NEW IN %s~s~~n~%s", DIM, p->version, p->changes);
     #undef ADD
     text_if_changed(4, b);   // (its own text: the lists' columns never reach this wrapped label)
@@ -687,7 +693,7 @@ static void render_details(void) {
             else copy(l2, sizeof l2, start_text(dp ? dp->start : ""));
             char upd[64]; snprintf(upd, sizeof upd, "~COLOR_PHONE_OS_BLUE~Update to %s%s~s~", VP(dp ? dp->version : ""));   // (the Update button above installs it)
             const char *l3 = up ? upd : !di ? "~COLOR_PHONE_OS_BLUE~Not installed \xc2\xb7 Cross installs it~s~"
-                           : host ? (stale(s) ? "~COLOR_PHONE_OS_BLUE~Updated \xc2\xb7 close the game to finish~s~" : host_hot() ? "Updates while you play" : "Updates when the game is closed") : stop_text(dp ? dp->stop : "");
+                           : host ? (stale(s) ? "~COLOR_PHONE_OS_BLUE~Updated \xc2\xb7 close the game to finish~s~" : host_hot() ? "Updates while you play" : "Updates when the game is closed") : update_text(dp ? dp->update : "", dp ? dp->stop : "");
             snprintf(sub, sizeof sub, "%s~n~%s~n~%s", fp, l2, l3);
         }
     }

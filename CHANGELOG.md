@@ -5,6 +5,9 @@
 ### Added
 - Store updates itself: apps and payloads released on GitHub reach FruitBasket-repo hourly, or at once on release
 - Repo mirrors phone apps from GitHub releases, not just payloads
+- Payloads marked `"update": "live"` update mid-game (FruityMusic radio)
+- PS5 popup when a payload update needs the game closed or a PS5 restart
+- Package page says when an app or payload loads and updates
 
 ### Changed
 - FruityMusic comes from its GitHub release instead of a local build

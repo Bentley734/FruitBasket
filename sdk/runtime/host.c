@@ -1703,12 +1703,17 @@ static void guard_tick(double t) {
 // resident before the game starts); "game" - once for each game session (a radio that attaches to one game process;
 // it keeps a single instance itself); else once a boot, whenever. <dir>/booted holds the boot time it was started in
 // (phoned itself is re-sent often).
-// An update: a payload's app.elf changed while its old copy runs (a store install, a copy over FTP). Only while the game
-// isn't running, the old copy is replaced: app.json "update": "takeover" - the new build is just sent (it retires the old
+// An update: a payload's app.elf changed while its old copy runs (a store install, a copy over FTP). The old copy is
+// replaced once the game isn't running (the user gets a PS5 notice to close it), or at once with "update": "live" (a
+// payload that's fine being swapped mid-game: per "stop" if it has one, else the new build retires the old one itself):
+// app.json "update": "takeover" - the new build is just sent (it retires the old
 // one itself: ps5-mvfg's launcher, whose armed launch injector must not be killed); else "stop": "kill" ends it by its
 // running name, "clean" asks it through <dir>/stop; once it's gone the new one is sent ("game": with the next game).
 // No "stop" or "update": it can't be replaced, it starts after a restart. <dir>/started (fbutil.h fb_started_put) holds
 // the file last sent; with none (an older phoned, or sent by hand), an app.elf newer than <dir>/booted counts as changed.
+struct notify_req { char pad[45]; char message[3075]; };   // (the payload SDK's hello_world sample's layout)
+int sceKernelSendNotificationRequest(int, struct notify_req *, size_t, int);
+static void notify(const char *msg) { struct notify_req r; memset(&r, 0, sizeof r); snprintf(r.message, sizeof r.message, "%s", msg); sceKernelSendNotificationRequest(0, &r, sizeof r, 0); L("notified: %s", msg); }
 #define UPD_WAIT 20.0   // seconds for the old copy to end
 enum { UPD_NONE, UPD_ENDING, UPD_GAME, UPD_STUCK, UPD_NEVER };
 static int file_sha(const char *path, char h[65]) {
@@ -1739,7 +1744,7 @@ static int payload_changed(const char *slug, const char *elf, struct launch *l) 
     return l->cres = 1;
 }
 // 1: handled (the caller sends nothing now); 0: carry on as usual
-static int payload_update(const char *slug, const char *elf, const char *start, const char *stop, const char *upd, const char *run, int busy, struct launch *l) {
+static int payload_update(const char *slug, const char *name, const char *elf, const char *start, const char *stop, const char *upd, const char *run, int busy, struct launch *l) {
     char p[256];
     if (l->upd == UPD_ENDING) {
         if (busy) {
@@ -1748,15 +1753,25 @@ static int payload_update(const char *slug, const char *elf, const char *start, 
         }
         snprintf(p, sizeof p, FB_APPS "/%s/stop", slug); unlink(p);
         l->upd = UPD_NONE;
-        if (!strcmp(start, "game")) { L("payload %s: the old copy ended: the new build starts with the next game", slug); l->game = 0; return 1; }
+        if (!strcmp(start, "game")) { L("payload %s: the old copy ended: the new build starts %s", slug, g_pid > 0 ? "now" : "with the next game"); l->game = 0; return 1; }
         int r = elf_send(elf); L("payload %s: %s (sha %.8s -> %.8s)", slug, r ? "update: launch failed" : "updated, restarted", l->was, l->now);
         if (!r) { payload_started(slug, elf); char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(p, sizeof p, FB_APPS "/%s/booted", slug); fb_put(p, t, (size_t)n); }
         l->tries = 1; l->cm = 0; return 1;
     }
     if (!busy || l->upd == UPD_STUCK || l->upd == UPD_NEVER || !payload_changed(slug, elf, l)) return 0;
-    int take = !strcmp(upd, "takeover"), kill_ = !strcmp(stop, "kill"), clean = !strcmp(stop, "clean");
-    if (!take && !kill_ && !clean) { L("payload %s: a new build is installed (sha %.8s -> %.8s); it can't be stopped (no \"stop\" in app.json): it starts after a restart", slug, l->was, l->now); l->upd = UPD_NEVER; return 0; }
-    if (g_pid > 0) { if (l->upd != UPD_GAME) L("payload %s: a new build is installed (sha %.8s -> %.8s): it replaces the running one once the game closes", slug, l->was, l->now); l->upd = UPD_GAME; return 0; }
+    int live = !strcmp(upd, "live"), kill_ = !strcmp(stop, "kill"), clean = !strcmp(stop, "clean"), take = !strcmp(upd, "takeover") || (live && !kill_ && !clean);
+    char msg[128];
+    if (!take && !kill_ && !clean) {
+        L("payload %s: a new build is installed (sha %.8s -> %.8s); it can't be stopped (no \"stop\" in app.json): it starts after a restart", slug, l->was, l->now); l->upd = UPD_NEVER;
+        snprintf(msg, sizeof msg, "%s updated: restart the PS5 to finish the update", name); notify(msg); return 0;
+    }
+    if (g_pid > 0 && !live) {
+        if (l->upd != UPD_GAME) {
+            L("payload %s: a new build is installed (sha %.8s -> %.8s): it replaces the running one once the game closes", slug, l->was, l->now);
+            snprintf(msg, sizeof msg, "%s updated: close the game to finish the update", name); notify(msg);
+        }
+        l->upd = UPD_GAME; return 0;
+    }
     if (take) {
         int r = elf_send(elf); L("payload %s: %s (sha %.8s -> %.8s): the new build takes over from the old one", slug, r ? "update: launch failed" : "updated", l->was, l->now);
         if (!r) { payload_started(slug, elf); char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(p, sizeof p, FB_APPS "/%s/booted", slug); fb_put(p, t, (size_t)n); }
@@ -1767,13 +1782,14 @@ static int payload_update(const char *slug, const char *elf, const char *start, 
     l->upd = UPD_ENDING; l->updt = phone_now(); return 1;
 }
 static int payload_once(const char *slug, const char *elf, struct launch *l) {
-    char p[256], kind[16] = "", start[8] = "", run[256] = "", stop[8] = "", upd[12] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
-    char *j = fb_slurp(p, 8192, NULL); fb_json_str(j, "kind", kind, sizeof kind); fb_json_str(j, "start", start, sizeof start);
+    char p[256], kind[16] = "", start[8] = "", run[256] = "", stop[8] = "", upd[12] = "", name[48] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
+    char *j = fb_slurp(p, 8192, NULL); fb_json_str(j, "kind", kind, sizeof kind); fb_json_str(j, "start", start, sizeof start); fb_json_str(j, "name", name, sizeof name);
+    if (!name[0]) snprintf(name, sizeof name, "%s", slug);
     fb_json_str(j, "running", run, sizeof run); fb_json_str(j, "stop", stop, sizeof stop); fb_json_str(j, "update", upd, sizeof upd); free(j);
     if (strcmp(kind, "payload")) return 0;
     // (switched on while the copy switched off still exits: its check still finds it - tried again for 20 s)
     int busy = fb_running(run), wait = busy && l->want && phone_now() - l->wantt < 20;
-    if (!wait && payload_update(slug, elf, start, stop, upd, run, busy, l)) return 1;
+    if (!wait && payload_update(slug, name, elf, start, stop, upd, run, busy, l)) return 1;
     if (!strcmp(start, "game")) {
         if (g_pid <= 0 || l->game == g_pid || g_guard || wait) return 1;
         l->game = g_pid; l->want = 0;
@@ -1825,9 +1841,6 @@ static void apps_launch(double t) {
 #define PHONED_VERSION FB_VERSION
 #endif
 #define HOSTPKG FB_APPS "/phoned"
-struct notify_req { char pad[45]; char message[3075]; };   // (the payload SDK's hello_world sample's layout)
-int sceKernelSendNotificationRequest(int, struct notify_req *, size_t, int);
-static void notify(const char *msg) { struct notify_req r; memset(&r, 0, sizeof r); snprintf(r.message, sizeof r.message, "%s", msg); sceKernelSendNotificationRequest(0, &r, sizeof r, 0); L("notified: %s", msg); }
 static long g_tinst;   // the installed phoned package's build stamp (host_newer)
 __attribute__((used)) static const char fb_spring[] = "FBSPRING:" SB_ID;   // (in the ELF: a phoned with these springboards takes over mid-game)
 static int g_insthot;  // the installed phoned has them
@@ -1942,7 +1955,7 @@ int main(void) {
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
     L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
-    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code data\n", strlen(PHONED_VERSION) + 23);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
+    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code data live\n", strlen(PHONED_VERSION " hot apps nc code data live\n"));   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
     store_ensure();
     guard_load();
