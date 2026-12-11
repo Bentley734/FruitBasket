@@ -1051,8 +1051,18 @@ static void launch_note(const char *slug, int stopped);
 static char g_was[24]; static double g_wast;
 static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static void vpage_force(void);
+// phoned/apps: the apps registered now, "<slug>\t<name>" a line (FruitBasket's Installed lists those with no install
+// folder too: an app sent straight to the ELF loader). Rewritten when the list changes.
+static int g_appsdirty = 1;
+static void apps_write(void) {
+    if (!g_appsdirty) return; g_appsdirty = 0;
+    char b[PH_MAXAPPS * 80]; int n = 0;
+    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) n += snprintf(b + n, sizeof b - n, "%s\t%s\n", A[k].slug, A[k].name);
+    if (fb_put(PDIR "/apps", b, (size_t)n)) g_appsdirty = 1;
+}
 static void app_drop(int k, const char *why) {
     struct app *a = &A[k]; if (!a->used) return;
+    g_appsdirty = 1;
     char a_slug[24]; memcpy(a_slug, a->slug, sizeof a_slug);
     L("app %s removed (%s)", a->slug, why); launch_note(a->slug, !strcmp(why, "stopped"));
     pics_release(a);
@@ -1077,7 +1087,7 @@ static void net_poll(double t) {
             int k = 0; while (k < PH_MAXAPPS && A[k].used) k++;
             if (k == PH_MAXAPPS || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
             a = &A[k]; memset(a, 0, sizeof *a);
-            a->used = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
+            a->used = 1; g_appsdirty = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
             a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; a->tagged = !!(m.r.flags & PH_REG_TAGGED); memcpy(a->ev, m.r.ev, sizeof m.r.ev);
             if (n >= (ssize_t)sizeof(struct ph_reg) && m.r.nev == PH_MAXEV && m.r.nev_ext <= PH_MAXEV_ALL - PH_MAXEV) {   // events 32..
                 memcpy(a->ev + PH_MAXEV, m.r.ev_ext, m.r.nev_ext * 4); a->nev = PH_MAXEV + m.r.nev_ext; }
@@ -1552,7 +1562,7 @@ int main(void) {
           else { struct pollfd pf = { g_sock, POLLIN, 0 }; poll(&pf, 1, state == 2 ? 20 : 5); } }   // an app's values wake it at once
         PROF_BEGIN();
         double t = phone_now();
-        net_poll(t); apps_timeout(t); PROF(0);
+        net_poll(t); apps_timeout(t); apps_write(); PROF(0);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
         host_tick(t); pending_live(t); PROF(1);
         if (!ready && t - t0 > 4) { ready = 1;   // started, its apps and boot payloads launched: say so (the PS5's own notification)

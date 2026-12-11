@@ -1,0 +1,32 @@
+# Changelog
+
+## 0.2.0
+
+**Updates without restarting**
+- phoned updates itself while the game runs. A new one just takes over, no reboot
+- app updates show right away mid-game, no more 0x8b crash on an updated screen
+- FruitBasket updates itself once you leave it
+- first update from 0.1 still needs one game restart (0.1 doesn't have the springboards yet)
+- update texts in FruitBasket say when stuff takes over vs. needs a restart
+
+**Apps / SDK**
+- `phone_page(n)`: apps can switch their own page
+- up to 96 events (was 32)
+- 16 pages for single-screen apps (was 8), page bindings past 32 spread over a second value
+- more values: 7 ints, 10 texts (was 4 / 6)
+- stepper / slider rows, held-button repeat (`phone_repeat`)
+- apps that use 0.2 stuff show a "needs FruitBasket 0.2.0" screen on older phoned instead of breaking
+- native calls with the phone closed (NCREQ 4, pinned to a script with NCSID), see docs/internals.md
+
+**FruitBasket app**
+- Installed shows every app on the phone, including ones sent straight to the console (`make send`, test builds): "Running · not installed"
+- FruityFish radio is now FruityMusic radio (same package, updates in place)
+
+**Fixes**
+- page-bounded host memory copies, skip empty startup grid (#1, thanks Bentley734)
+- shared logo textures no longer repaint back and forth between apps
+- crash guard kicks in after 2 crashes in a row (`phoned/unguard` lifts it)
+
+## 0.1
+
+- first release
