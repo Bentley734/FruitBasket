@@ -10,8 +10,8 @@ Install, update and remove apps and payloads from the phone. Needs a jailbroken 
 
 ## Install
 
-1. After each boot, send `FruitBasket.elf` from [Releases](../../releases/latest) before starting the game. You'll get a "FruitBasket is ready" notification.
-2. Start GTA VI (01.002.001) and open the phone. FruitBasket is on the home screen.
+1. Send `FruitBasket.elf` from [Releases](../../releases/latest) before starting the game. You'll get a "FruitBasket is ready" notification.
+2. Start GTA VI (01.002.001) and open the phone. FruitBasket should appear on the home screen!
 3. Not there? Close and reopen the phone a few times. Still missing? [Open an issue](../../issues/new) with `/data/fruitbasket/phoned/phoned.log` (FTP).
 
 Browse apps in the Apps tab. Updates, FruitBasket's own included, show up in Installed.
@@ -19,11 +19,11 @@ Browse apps in the Apps tab. Updates, FruitBasket's own included, show up in Ins
 ## Apps
 
 - **ps5-mvfg (fork)**: [my fork](https://github.com/hadobedo/ps5-mvfg) of Sword_PDF's [ps5-mvfg](https://github.com/mastersword64/ps5-mvfg)
-  frame generation, with a phone menu. Works alongside ViceTuner, VI-Patch and GTA6-FM. Switches to Sword's version
-  once my changes are merged.
+  frame generation, with a phone menu. Works alongside ViceTuner, VI-Patch and GTA6-FM. I will switch it to Sword's
+  version once my changes are merged.
 - **[FruityMusic](https://github.com/hadobedo/FruityMusic)**: play Jellyfin, Plex or local music on the in-game radio.
 - **[PedSwitcher](https://github.com/hadobedo/PedSwitcher)**: play as another ped, or just wear their look.
-- **Hello World**: SDK example.
+- **Hello World**: [SDK](#make-your-own-apps) example.
 
 <p align="center">
   <img src="docs/readme/apps/mvfg.jpg" alt="ps5-mvfg (fork): the Frame Gen page" width="32%">
