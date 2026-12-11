@@ -278,8 +278,8 @@ The payload installer needs FruitBasket running to start it. It writes `app.elf`
 own folder, then leaves phoned to apply `start`, `stop`, `running` and `update`. It never sends the payload directly
 to the loader or changes its on/off state. Allow about 10 seconds for phoned to notice an install. Existing
 `disabled`, `stop`, `started` and `booted` files stay in place, so reinstalls keep the host's launch history.
-Phone installers still start their app immediately; they don't fetch dependencies offline. Send a separate payload
-installer for each dependency first, or install the phone app from the store, which installs `Depends` first.
+Phone installers still start their app immediately; they don't fetch dependencies offline. Carry the payload the
+app needs in its installer (`INCLUDE_ELF` / `INCLUDE_JSON` above), or send its own installer first.
 
 | Field | |
 |---|---|
