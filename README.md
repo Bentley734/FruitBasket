@@ -54,6 +54,7 @@ Start with [docs/apps.md](docs/apps.md) and `apps/hello`. More: [pages and tabs]
 
 - saurik's [Cydia](https://github.com/autopear/Cydia), the inspiration
 - Sword_PDF for [ps5-mvfg](https://github.com/mastersword64/ps5-mvfg)
+- [Bentley734](https://github.com/Bentley734): safer phone host copies and startup grid refreshes ([#1](https://github.com/hadobedo/FruitBasket/pull/1)), picture upload checks ([#2](https://github.com/hadobedo/FruitBasket/pull/2))
 - [Simple Icons](https://simpleicons.org) (CC0), [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk)
 - Made by [Nick's Works](https://x.com/Nicks_Works) (me!)
 

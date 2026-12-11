@@ -44,6 +44,9 @@
 - crash when an app restarted right as you opened the phone (its tile + screen vanished for a sec). Now the old one stays until the new one is ready
 - crash guard kicks in after 2 crashes in a row (`phoned/unguard` lifts it)
 
+**Thanks**
+- [Bentley734](https://github.com/Bentley734): safer phone host copies and startup grid refreshes ([#1](https://github.com/hadobedo/FruitBasket/pull/1)), picture upload checks ([#2](https://github.com/hadobedo/FruitBasket/pull/2))
+
 ## 0.1
 
 - first release
