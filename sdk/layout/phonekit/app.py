@@ -113,7 +113,8 @@ def credit_logo(kind):
     f = os.path.join(ICON_DIR, kind + '.png')
     if os.path.exists(f):
         im = Image.open(f).convert('RGBA'); a = im.getchannel('A'); w = Image.new('RGBA', im.size, (255, 255, 255, 0)); w.putalpha(a); return w
-    if kind not in ('x', 'github'): return None
+    if kind not in ('x', 'github'):     # (said, so a build without them isn't shipped by mistake)
+        import sys; print('phonekit: no %s - the %s logo is left out' % (os.path.relpath(f), kind), file=sys.stderr); return None
     S = 512; im = Image.new('RGBA', (S, S), (0, 0, 0, 0)); d = ImageDraw.Draw(im); W = (255, 255, 255, 255)
     if kind == 'x':          # two crossed strokes, one heavy, one light
         d.polygon([(70, 60), (190, 60), (442, 452), (322, 452)], fill=W)

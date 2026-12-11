@@ -22,7 +22,12 @@ send:
 	@test -n "$(APP)" || { echo "set APP=<app>: $(APPS)"; exit 1; }
 	$(MAKE) -C apps/$(APP) send PS5=$(PS5)
 
-release: all
+# the credits' brand logos are git-ignored (icons/): without them a build leaves those logos out, so a release needs them
+LOGOS = instagram youtube kofi
+logos:
+	@for k in $(LOGOS); do test -f icons/$$k.png || { echo "icons/$$k.png missing (git-ignored brand logo): copy icons/ in first"; exit 1; }; done
+
+release: logos all
 	mkdir -p release && cp sdk/build/phoned.elf release/FruitBasket.elf
 	for a in $(filter-out fruitbasket $(NOT_SERVED),$(APPS)); do $(MAKE) -C apps/$$a release && cp apps/$$a/build/install-*.elf release/; done   # (FruitBasket: in phoned)
 
@@ -35,7 +40,7 @@ RADIO = $(if $(wildcard ../FruityFish/fruitymusic.elf),--mirrors repo/fruitymusi
 # repo/mvfg_main.json at that release (MVFG_MAIN = --mirrors repo/mvfg_main.json)
 NOT_SERVED := mvfg_main   # not in the repo or the release
 MVFG_MAIN =
-repo: $(APPS)
+repo: logos $(APPS)
 	@test -n "$(REPO)" || { echo "set REPO=<repo dir>"; exit 1; }
 	$(if $(FF_PHONE),$(MAKE) -B -C $(FF_PHONE) FRUITBASKET=$(CURDIR))   # (-B: a build there against its own SDK copy is not reused)
 	$(MAKE) -C sdk   # phoned: the package "phoned" (repo/phoned.json)
@@ -46,4 +51,4 @@ clean:
 	for a in $(APPS); do $(MAKE) -C apps/$$a clean; done
 	rm -rf release
 
-.PHONY: all host $(APPS) send-host send release repo clean
+.PHONY: all host $(APPS) send-host send release repo clean logos
