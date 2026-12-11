@@ -1856,7 +1856,7 @@ static void host_tick(double t) {   // every 5 s: a newer phoned installed? hand
     if (newer && g_pid > 0 && g_insthot && !g_legacy && strcmp(restart, "required")) { handoff("installed, while the game runs"); return; }
     if (newer && g_pid > 0 && !g_hostwait) {
         g_hostwait = 1; stale_write(); L("phoned %s installed: it takes over once the game closes", ver);
-        if (!strcmp(restart, "required")) notify("FruitBasket updated: close the game to finish the update");
+        notify("FruitBasket updated: close the game to finish the update");   // (it can't take over mid-game: say so, not just in the store)
     }
     if (newer && g_pid <= 0) handoff("installed");   // (taken over: the owner check below ends this one)
     if (!newer && g_hostwait) { g_hostwait = 0; stale_write(); }

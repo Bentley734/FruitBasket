@@ -115,6 +115,9 @@ rewrites all of them.
 A phoned with the same springboards (`FBSPRING:<SB_ID>` in its ELF) takes over at once when installed mid-game;
 otherwise, or with `restart: required`, it waits for the game to close. The screens the game already showed this
 session go to `phoned/seen` (keyed by SESSION in the control block), so the new phoned keeps showing those builds.
+While it waits, the running phoned posts a PS5 notification ("close the game to finish the update"). 0.1 posts it only
+for `restart: required`, so the 0.2.0 package is published as `required` (`repo/phoned.json`): an update from 0.1
+always needs the game closed. Set it back to `recommended` for the next release, or 0.2 hosts wait instead of swapping.
 
 Stopping phoned turns every hook off and leaves the springboards. A game whose sites hold anything else (hooks from a
 FruitBasket before springboards) is refused until it restarts; `phoned/stale` lists `phoned` meanwhile.

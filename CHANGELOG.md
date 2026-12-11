@@ -6,7 +6,8 @@
 - phoned updates itself while the game runs. A new one just takes over, no reboot
 - app updates show right away mid-game, no more 0x8b crash on an updated screen
 - FruitBasket updates itself once you leave it
-- first update from 0.1 still needs one game restart (0.1 doesn't have the springboards yet, and phoned's hooks moved)
+- first update from 0.1 still needs one game restart (0.1 doesn't have the springboards yet, and phoned's hooks moved). you get a PS5 popup telling you to close the game
+- any phoned update that has to wait for the game to close pops up the same notice
 - update texts in FruitBasket say when stuff takes over vs. needs a restart
 - payloads update too: drop in a new app.elf (store or FTP) and phoned swaps the running copy once the game closes, no reboot
 
