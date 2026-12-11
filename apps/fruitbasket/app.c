@@ -237,7 +237,12 @@ static int install_one(const struct pkg *p) {   // 0: installed
     status("Installing %s %s\xe2\x80\xa6", p->name, p->version);
     snprintf(dir, sizeof dir, FB_APPS "/%s", p->slug); mkdir(FB_ROOT, 0777); mkdir(FB_APPS, 0777); mkdir(dir, 0777);
     snprintf(path, sizeof path, "%s/app.elf", dir);
-    if (put(path, b, len)) { free(b); status("Couldn't save %s", p->name); return -1; }
+    if (put(path, b, len)) {   // (phoned may have just put the same build there: a new phoned installs the FruitBasket app it carries)
+        char have[65] = ""; size_t hl = 0; uint8_t *hb = (uint8_t *)fb_slurp(path, ELF_MAX, &hl);
+        if (hb) { struct sha256 s2; sha256_init(&s2); sha256_update(&s2, hb, hl); sha256_hex(&s2, have); free(hb); }
+        if (strcasecmp(have, h)) { free(b); status("Couldn't save %s", p->name); return -1; }
+        phone_log("%s: already there (saved by phoned)", path);
+    }
     free(b);
     char jp[128]; write_appjson(p, dir, h, url);
     snprintf(jp, sizeof jp, "%s/disabled", dir); unlink(jp);

@@ -35,7 +35,7 @@ static char *fb_slurp(const char *path, size_t max, size_t *n) {
 static long fb_boot_time(void) { struct timespec m; clock_gettime(CLOCK_MONOTONIC, &m); return (long)time(NULL) - (long)m.tv_sec; }
 // write a temporary file, then rename it over the old one (an interrupted write leaves the old file whole)
 static int fb_put(const char *path, const void *b, size_t n) {
-    char tmp[256]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    char tmp[256]; snprintf(tmp, sizeof tmp, "%s.%d.tmp", path, (int)getpid());   // (its own: phoned and FruitBasket can write one file at once)
     FILE *f = fopen(tmp, "wb"); if (!f) return -1;
     int ok = fwrite(b, 1, n, f) == n; ok &= fflush(f) == 0; fsync(fileno(f)); ok &= fclose(f) == 0;
     if (!ok || rename(tmp, path)) { unlink(tmp); return -1; }
