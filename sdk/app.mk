@@ -41,7 +41,7 @@ $(B)/install_gen.h: $(B)/$(APP).elf $(B)/app.json $(INCLUDE_ELF) $(INCLUDE_JSON)
 $(B)/inc_gen.h: $(INCLUDE_JSON) $(SDK_DIR)/tools/payload.py FORCE
 	python3 $(SDK_DIR)/tools/payload.py --prefix INC $@ $(INCLUDE_JSON)
 $(B)/install-$(APP).elf: $(RT)/install.c $(RT)/proto.h $(B)/app_gen.h $(B)/install_gen.h $(B)/inc_gen.h
-	$(CC) $(CFLAGS) -o $@ $(RT)/install.c -lSceNotification
+	$(CC) $(CFLAGS) -o $@ $(RT)/install.c -lkernel_sys
 
 # send to the console's ELF loader: make send PS5=192.168.1.x
 PS5 ?=

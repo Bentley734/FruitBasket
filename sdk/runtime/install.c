@@ -24,17 +24,10 @@
 #endif
 
 #define DIR FB_APPS "/" APP_SLUG
-int sceNotificationSend(int user, bool logged, const char *payload);
-
-static void notify(const char *msg) {    // a system toast (as the payload SDK's notify sample)
-    char j[1024];
-    snprintf(j, sizeof j, "{\"rawData\":{\"viewTemplateType\":\"InteractiveToastTemplateB\",\"channelType\":\"Downloads\",\"useCaseId\":\"IDC\","
-             "\"toastOverwriteType\":\"No\",\"isImmediate\":true,\"priority\":100,"
-             "\"viewData\":{\"icon\":{\"type\":\"Predefined\",\"parameters\":{\"icon\":\"download\"}},\"message\":{\"body\":\"%s\"}},"
-             "\"platformViews\":{\"previewDisabled\":{\"viewData\":{\"icon\":{\"type\":\"Predefined\",\"parameters\":{\"icon\":\"download\"}},\"message\":{\"body\":\"%s\"}}}}},"
-             "\"createdDateTime\":\"2026-01-01T00:00:00.000Z\",\"localNotificationId\":\"%u\"}", msg, msg, (unsigned)getpid());
-    sceNotificationSend(0xFE, true, j);
-}
+struct notify_req { char pad[45]; char message[3075]; };   // (the payload SDK's hello_world sample's layout)
+int sceKernelSendNotificationRequest(int, struct notify_req *, size_t, int);
+// the plain popup phoned sends too (shows over a game; the sceNotificationSend toast didn't show)
+static void notify(const char *msg) { struct notify_req r; memset(&r, 0, sizeof r); snprintf(r.message, sizeof r.message, "%s", msg); sceKernelSendNotificationRequest(0, &r, sizeof r, 0); }
 static int put_in(const char *dir, const char *name, const uint8_t *b, size_t n) {
     char tmp[160], dst[160]; snprintf(tmp, sizeof tmp, "%s/.%s.tmp", dir, name); snprintf(dst, sizeof dst, "%s/%s", dir, name);
     FILE *f = fopen(tmp, "wb"); if (!f) return -1;
