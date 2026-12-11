@@ -249,7 +249,7 @@ class App:
     def picture(self, src, size=128, corner=0.0, fit=False, tex=None, slot=None):
         """An image (file path or PIL image) the app's screens can show: returns the name of the game texture it is
         painted into at runtime (use it as image()'s texture). size: the texture size to borrow (128 or 256 pixels
-        square; picture.POOL); fit=True keeps a non-square image whole (centred on transparency). One app's pictures borrow distinct textures; two apps can't use the same one at once.
+        square; picture.POOL); fit=True keeps a non-square image whole (centred on transparency). One app's pictures borrow distinct textures; two apps may pick the same one (the host paints it with the image of the app on screen).
         slot: a name for a picture app.c replaces at runtime (phone_picture(PIC_<SLOT>, ...)): src is what it shows
         until then; each slot has its own texture, the same one on every page."""
         if slot:

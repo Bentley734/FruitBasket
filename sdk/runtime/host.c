@@ -341,7 +341,6 @@ struct app {
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
     uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
-    uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
     int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; uint16_t nre; double tre; } pic[PH_MAXPICS];   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
 };
 static struct app A[PH_MAXAPPS];
@@ -802,9 +801,10 @@ static void values_sync(void) {
         if (n && !dw(TDST, dst, sizeof dst) && !w32(TREQ, 1)) for (int k = 0; k < n; k++) g_tsent[idx[k]] = 1;
     }
 }
+static int g_picnow;                       // a picture pass now, not in up to 0.5 s
 static void set_active(int k) {            // app k's values become the shared ones (its screen opens next)
     if (k == g_active) return;
-    g_active = k;
+    g_active = k; g_picnow = 1;           // (its pictures: painted over another app's in the same texture right away)
     if (k < 0) return;
     for (int i = 0; i < PH_INTS; i++) if (!(A[k].single && ISLOT(i) == 9)) set_int(ISLOT(i), A[k].iv[i]);   // (single: slot 9 is the focus page)
     for (int i = 0; i < PH_TEXTS; i++) set_text(TSLOT(i), A[k].tv[i]);
@@ -993,13 +993,13 @@ static struct pic *pic_other(uint64_t key, const struct app *except) {   // anot
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return &A[k].pic[i];
     return NULL;
 }
-static int pic_owner(uint64_t key, const struct app *except) {   // another app already paints this texture? its index + 1
-    if (pic_shared(key)) return 0;
-    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return k + 1;
+static int pic_painted_by_other(const struct pic *p, const uint8_t first[16]) {   // what is in the texture now is another app's image?
+    for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i];
+        if (q != p && q->key == p->key && q->data && !memcmp(first, q->data, 16)) return 1; }
     return 0;
 }
-static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or claimed) by another picture?
-    for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->tex == tex && q->mem) return 1; }
+static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or claimed) by a picture in another texture name?
+    for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->key != self->key && q->tex == tex && q->mem) return 1; }
     return 0;
 }
 #define REPAINT_S 5.0
@@ -1011,19 +1011,29 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
     if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
         if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
         p->tex = 0; return; }
-    // a shared texture (the credits' logos): one app paints it, the others leave it (two apps whose logo builds
-    // differed - FruityFish's own SDK copy - repainted it in turn ~4 times a second for hours)
-    // (the painter: the lowest app slot with it; the others never write it, and take over when that app stops)
-    struct pic *o = NULL;
-    if (pic_shared(p->key)) for (int j = 0; j < PH_MAXAPPS; j++) if (A[j].used && j != k) for (int q = 0; q < A[j].npics; q++)
-        if (A[j].pic[q].key == p->key && A[j].pic[q].done) { if (j < k) { p->mem = 0; return; } o = &A[j].pic[q]; }
+    // several apps with a picture in this texture: one paints it, the others leave it (p->mem 0) until it is theirs.
+    // A shared one (the credits' logos, the same image in every app): the lowest app slot with it (two apps whose logo
+    // builds differed - FruityFish's own SDK copy - repainted it in turn ~4 times a second for hours). Any other (two
+    // apps' builds picked the same picture.POOL texture): the app on screen, else whichever painted it last, else the
+    // lowest slot - so each app shows its own image, and going back to the home screen repaints nothing
+    struct pic *o = NULL; int shared = pic_shared(p->key);
+    for (int j = 0; j < PH_MAXAPPS; j++) if (A[j].used && j != k) for (int q = 0; q < A[j].npics; q++) {
+        struct pic *r = &A[j].pic[q];
+        if (r->key != p->key || !r->done) continue;
+        int yield = shared ? j < k
+                  : k == g_active ? 0                              // on screen: ours
+                  : j == g_active ? 1                              // the other app is on screen: theirs
+                  : r->mem ? !p->mem || j < k                      // neither: whoever paints it now keeps it
+                  : !p->mem && j < k;
+        if (yield) { p->mem = 0; return; }
+        o = r; }
     if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
         uint8_t first[16];
         if (dr(mem, first, 16)) return;
         p->nre = 0; p->tre = 0;
         // the original pixels, once (the same texture after a reload; a shared one's come from the app before:
         // what is there now may be that app's logo)
-        if (!p->orig && memcmp(first, p->data, 16) && !(o && o->data && !memcmp(first, o->data, 16)) && (p->orig = malloc(p->size)) && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; }
+        if (!p->orig && memcmp(first, p->data, 16) && !(o && pic_painted_by_other(p, first)) && (p->orig = malloc(p->size)) && dr(mem, p->orig, p->size)) { free(p->orig); p->orig = NULL; }
         if (!tex_check(p->tex, p, &mem)) return;   // re-validated right before the write
         int rc = dw(mem, p->data, p->size); p->mem = mem;
         L("picture %d of %s -> texture %lx (%ux%u) pixels %lx: rc %d", i, A[k].slug, (unsigned long)p->tex, p->w, p->h, (unsigned long)mem, rc);
@@ -1044,7 +1054,7 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
 static void pics_tick(double t) {          // every 0.5 s a pass over every picture, spread over loop passes (3 ms each) so the
     static double tl; static int cur = -1;   // value writes are never held up behind it
     if (g_pid < 0) return;
-    if (cur < 0) { if (t - tl < 0.5) return; tl = t; cur = 0;
+    if (cur < 0) { if (t - tl < 0.5 && !g_picnow) return; tl = t; cur = 0; g_picnow = 0;
         { static double t0; if (!t0) t0 = t; if (t - t0 > 20 && live()) tex_probe(); } }
     double t1 = phone_now();
     for (; cur < PH_MAXAPPS * PH_MAXPICS; cur++) {
@@ -1057,8 +1067,8 @@ static void pics_tick(double t) {          // every 0.5 s a pass over every pict
 }
 static void pics_release(struct app *a) {  // the textures' own pixels back
     for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i]; uint64_t mem;
-        struct pic *o = pic_shared(p->key) ? pic_other(p->key, a) : NULL;
-        if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // still shown by another app
+        struct pic *o = pic_other(p->key, a);
+        if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // another app's picture takes the texture next
         if (g_pid > 0 && p->orig && p->tex && tex_check(p->tex, p, &mem) && mem == p->mem) L("picture %d of %s: texture restored (rc %d)", i, a->slug, dw(mem, p->orig, p->size));
         free(p->data); free(p->got); free(p->orig); free(p->stage); }
     a->npics = 0;
@@ -1116,12 +1126,9 @@ static void net_poll(double t) {
                 if (o != m.r.screen_size) { L("app %s refused (page sizes)", m.h.slug); memset(a, 0, sizeof *a); continue; } }
             a->ssize = m.r.screen_size; a->screen = malloc(a->ssize); a->got = calloc((a->ssize + PH_CHUNK - 1) / PH_CHUNK, 1);
             if (!a->screen || !a->got) { app_drop(k, "out of memory"); continue; }
-            for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) a->want[i] = m.r.pic_key[i];
-            a->nwant = m.r.npics < PH_MAXPICS ? m.r.npics : PH_MAXPICS;
             for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) {
                 struct pic *p = &a->pic[a->npics];
-                int own = pic_owner(m.r.pic_key[i], a);
-                if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX || own) { if (own) L("app %s: picture %d refused: its texture %016llx is %s's", a->slug, i, (unsigned long long)m.r.pic_key[i], A[own - 1].slug); else L("app %s: picture %d refused (size %u)", a->slug, i, m.r.pic_size[i]); break; }
+                if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX) { L("app %s: picture %d refused (size %u)", a->slug, i, m.r.pic_size[i]); break; }   // (the ones after it too: their indexes)
                 p->key = m.r.pic_key[i]; p->size = m.r.pic_size[i]; p->w = m.r.pic_w[i]; p->h = m.r.pic_h[i]; p->fmt = m.r.pic_fmt[i];
                 p->data = malloc(p->size); p->got = calloc((p->size + PH_CHUNK - 1) / PH_CHUNK, 1);
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
@@ -1170,17 +1177,6 @@ static void net_poll(double t) {
 }
 static void apps_timeout(double t) {
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && t - A[k].heard > PH_TIMEOUT) app_drop(k, "no heartbeat");
-    // an app whose pictures were refused (another app held the textures, e.g. an older build of that app): once they
-    // are free, it registers again and gets them (else it showed the other app's images until it restarted)
-    for (int k = 0; k < PH_MAXAPPS; k++) {
-        struct app *a = &A[k]; if (!a->used || !a->ready || a->npics >= a->nwant || t - a->tfree < 5) continue;
-        a->tfree = t; int free_ = 1;
-        for (int i = a->npics; i < a->nwant; i++) if (pic_owner(a->want[i], a)) { free_ = 0; break; }
-        if (!free_) continue;
-        char slug[24]; memcpy(slug, a->slug, sizeof slug); struct sockaddr_in to = a->addr; uint32_t tok = a->token;
-        L("app %s: its pictures' textures are free: registering it again", slug);
-        app_drop(k, "pictures free"); reply(NULL, &to, PH_RESET, slug, tok);
-    }
 }
 static void send_event(struct app *a, int ev) {
     struct ph_event m; memset(&m, 0, sizeof m);

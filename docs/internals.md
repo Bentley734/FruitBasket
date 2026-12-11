@@ -218,6 +218,8 @@ it, recheck:
   address) only when its pixels change under the same texture: either the game re-uploaded it, or that memory now
   belongs to something else. A shared texture (`picture.SHARED`) is painted by one app, the lowest app slot holding it;
   two apps whose copies differed (an app built against an older SDK) repainted it in turn ~4 times a second for hours.
+  Two apps whose builds picked the same `picture.POOL` texture (each app picks without knowing the others) share it:
+  the app on screen paints it, else whichever painted it last. Neither app's pictures are refused.
   The texture's original pixels are kept once, never another app's copy.
 - A horizontal stack of auto-width labels doesn't render.
 - Model names are binding roots for the whole session. The host keeps and re-adopts them when it restarts.
