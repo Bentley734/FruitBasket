@@ -3,12 +3,11 @@
 ## 0.2.1
 
 - **FruitBasket updates no longer need a game restart!**
-- Payloads that don't require a game restart can now update while you play
+- Payloads that don't require a game restart can now update while you play. If one needs the game closed, you get a PS5 notification
 - Fixed closing an app sometimes leaving the wrong pictures in the game ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
-- When an update does need the game closed, you get a PS5 notification
+- Fixed app pictures sometimes staying half-drawn
 - App pages now show when an app loads and when it updates
-- Apps that need something you don't have now only list what's missing
-- Fixed pictures that stopped loading part-way
+- When an app is missing something it needs (like its payload), its "Needs" screen now only lists what's actually missing instead of everything
 - New app releases on GitHub should now reach the store by themselves
 
 ## 0.2.0
