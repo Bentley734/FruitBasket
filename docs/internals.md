@@ -235,7 +235,7 @@ it, recheck:
 
 ## phoned updates
 
-phoned is the repo package `phoned` (`Kind: host`, repo/phoned.json; its version FB_VERSION (`make DEV=1`: FB_VERSION.yymmddHHMM for test builds), `make -C sdk`
+phoned is the repo package `phoned` (`Kind: host`, repo/phoned.json; its version FB_VERSION (a test build of the same version takes over by its build stamp), `make -C sdk`
 writes build/phoned.version). FruitBasket installs it to `apps/phoned/` like any package; phoned's autostart skips it.
 A phoned hands over to a newer installed one (sends it to the ELF loader, exits when it writes `phoned/owner`): at start,
 so an old ELF sent at boot runs the newest; after an install, once the game isn't running. One that doesn't take over in

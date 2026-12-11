@@ -26,6 +26,7 @@
 - page-bounded host memory copies, skip empty startup grid (#1, thanks Bentley734)
 - shared logo textures no longer repaint back and forth between apps
 - uninstalling an app with the phone open: its leftover tile doesn't open some other app anymore (it's gone next time the phone opens)
+- "app area full" after a bunch of app updates in one session (blank app until restart): phoned moves to a fresh buffer instead
 - crash guard kicks in after 2 crashes in a row (`phoned/unguard` lifts it)
 
 ## 0.1

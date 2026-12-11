@@ -558,12 +558,23 @@ static void seen_check(struct app *a) {
     seen_save();
 }
 // app screens: copied into the app area once per buffer; the dev-app screen entry (TAB[3]) points at the active app's
+// The app area is append-only: the game may still read a screen it parsed, so placed bytes are never overwritten. Each
+// new build of an app (its own root name) takes new room, so a few updates in one session filled it ("app area full",
+// a blank app until the game restarted). When the screens of the apps registered now still fit, a full area moves to a
+// new buffer instead: the next file load allocates it, as when a phoned takes over (adopt), and the screens are placed
+// in it again as they are shown. The old buffer is left as it is (never freed: whatever the game still reads in it
+// stays valid), so each move costs the game TOTAL + APPAREA of heap.
+static int g_rollreq, g_rolls;
 static int place_screen(struct app *a) {
     uint64_t b = rq(BUF); if (!b || !a->ready) return -1;
     if (a->sbuf == b) return 0;
     seen_check(a);
-    if (g_abump + a->ssize > TOTAL + APPAREA) {   // (an app updated mid-session: its new screen waits for the next game)
-        if (a->full_buf != b) { a->full_buf = b; L("app area full: %s not placed (%u bytes; restart the game)", a->slug, a->ssize); }
+    if (g_abump + a->ssize > TOTAL + APPAREA) {
+        uint64_t live = (a->ssize + 63) & ~63ull;   // the screens of the apps registered now: what a new buffer would hold
+        for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && A[k].ready && &A[k] != a) live += (A[k].ssize + 63) & ~63ull;
+        if (live <= APPAREA) {
+            if (!g_rollreq) { g_rollreq = 1; L("app area full: %s needs %u bytes, %lu left (old builds' screens hold the rest): moving to a new buffer", a->slug, a->ssize, (unsigned long)(TOTAL + APPAREA - g_abump)); }
+        } else if (a->full_buf != b) { a->full_buf = b; L("app area full: the apps' screens together (%lu bytes) are more than it holds: %s not shown", (unsigned long)live, a->slug); }
         return -1;
     }
     if (dw(b + g_abump, a->screen, a->ssize)) return -1;
@@ -591,6 +602,12 @@ static void screen_switch(int k) {
         dw(TAB + 0x40 * 3, e, 0x30); w32(NTAB, 4); w32(READY, 1);
         g_tab3 = want; L("app screen -> %s", A[k].slug);
     } else if (k < 0) { w32(NTAB, 3); g_tab3 = -1; }
+}
+static int area_roll(void) {   // a new buffer on the next file load (place_screen); 0 = asked for
+    uint8_t tab[0x40 * NFILES]; file_table(tab);
+    if (w32(NTAB, 0) || w32(READY, 0) || w32(ALLOC, TOTAL + APPAREA) || w64(BUF, 0) || w32(CLAIM, 0) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES)) { L("app area: moving to a new buffer failed"); return -1; }
+    apps_unplace(); g_tab3 = -2; g_armed = -1; g_rolls++;
+    L("app area: a new buffer comes with the next file load (move %d this game; the old one stays as it is)", g_rolls); return 0;
 }
 static void page_arm(int k, int i) {     // TAB[0] <- page i of app k for page i's screen (i = 0: disarm)
     if (!g_alt || rdw(READY) != 1) return;
@@ -976,9 +993,9 @@ static struct pic *pic_other(uint64_t key, const struct app *except) {   // anot
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return &A[k].pic[i];
     return NULL;
 }
-static int pic_owner(uint64_t key, const struct app *except) {   // another app already paints this texture?
+static int pic_owner(uint64_t key, const struct app *except) {   // another app already paints this texture? its index + 1
     if (pic_shared(key)) return 0;
-    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return 1;
+    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return k + 1;
     return 0;
 }
 static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or claimed) by another picture?
@@ -1103,7 +1120,8 @@ static void net_poll(double t) {
             a->nwant = m.r.npics < PH_MAXPICS ? m.r.npics : PH_MAXPICS;
             for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) {
                 struct pic *p = &a->pic[a->npics];
-                if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX || pic_owner(m.r.pic_key[i], a)) { L("app %s: picture %d refused (size %u or texture taken)", a->slug, i, m.r.pic_size[i]); break; }
+                int own = pic_owner(m.r.pic_key[i], a);
+                if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX || own) { if (own) L("app %s: picture %d refused: its texture %016llx is %s's", a->slug, i, (unsigned long long)m.r.pic_key[i], A[own - 1].slug); else L("app %s: picture %d refused (size %u)", a->slug, i, m.r.pic_size[i]); break; }
                 p->key = m.r.pic_key[i]; p->size = m.r.pic_size[i]; p->w = m.r.pic_w[i]; p->h = m.r.pic_h[i]; p->fmt = m.r.pic_fmt[i];
                 p->data = malloc(p->size); p->got = calloc((p->size + PH_CHUNK - 1) / PH_CHUNK, 1);
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
@@ -1608,9 +1626,10 @@ int main(void) {
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
         wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); nc_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);
+        if (g_rollreq && state == 2) { g_rollreq = 0; if (!area_roll()) state = 1; }   // the app area is full (place_screen)
         if (state == 1) {   // the buffer comes with the game's next file load: until then everything else runs as usual (events,
             int r = fill();  // values, focus; screens and pages check the buffer themselves), not just the model and grid steps
-            if (r == 0) state = 2; else if (r < 0) { state = 3; continue; } }
+            if (r == 0) { state = 2; if (g_active >= 0) screen_switch(g_active); } else if (r < 0) { state = 3; continue; } }
         for (int i = 0; i < (int)rdw(NTAB) && i < NFILES + 1; i++) {
             uint32_t h = rdw(TAB + 0x40 * i + 0x30);
             if (h != hits[i]) {
