@@ -33,6 +33,7 @@
 #include <sys/types.h>
 #include <sys/user.h>
 #include <sys/time.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -45,11 +46,16 @@
 #include "store.h"           // the FruitBasket app (STORE_ELF, STORE_JSON): phoned installs / repairs it
 #include "sha256.h"
 #include "fbutil.h"
+#include "digamma_controls.h"
+#include "video_timing.h"
 
 #define TITLE "PPSA38500"
 #define ROOT  FB_ROOT
 #define PDIR   ROOT "/phoned"
 #define OWNER PDIR "/owner"            // single instance: the newest host wins
+#ifndef FB_COMPAT_PHONE_ICONS
+#define FB_COMPAT_PHONE_ICONS 0
+#endif
 #define HOST_ID 0x50484f4eu           // 'PHON': CTL APPID of the host's models
 #define MODEL0 "PhoneApp"
 #define MODEL1 "PhoneAppUI"
@@ -141,6 +147,11 @@ static int heap(uint64_t p) { return p >= HEAP_LO && p < HEAP_HI; }
 int sceKernelGetAppInfo(int pid, void *info);
 static FILE *g_f;
 static double phone_now(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec + tv.tv_usec / 1e6; }
+static double video_now(void) {
+    struct timespec ts;
+    if (!clock_gettime(CLOCK_MONOTONIC, &ts)) return ts.tv_sec + ts.tv_nsec / 1e9;
+    return phone_now();
+}
 static void phone_log(const char *fmt, ...) {
     if (!g_f) return; time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
     fprintf(g_f, "%02d:%02d:%02d ", tm.tm_hour, tm.tm_min, tm.tm_sec);
@@ -269,10 +280,17 @@ struct app {
     uint32_t build; int stale;             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
     uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem; } pic[PH_MAXPICS];   // stage: a new generation arriving
+    int npics, smooth_video, deadline_video;
+    struct pic {
+        uint64_t key; uint32_t size, ngot, frames_received, frames_replaced, frames_incomplete; uint16_t w, h;
+        uint8_t fmt, done, gen, clash, frame_pending, showing_frame;
+        uint8_t *data, *got, *orig, *stage, *compat_painted, *icon;
+        uint64_t tex, mem;
+    } pic[PH_MAXPICS];
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
+static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static uint64_t g_abump;                   // next free byte of the app area (offset from BUF)
 
 // ---- load + event hooks, file swap ----
@@ -733,10 +751,33 @@ static void wk_poll(uint32_t *seen) {
 }
 
 // ---- apps over UDP ----
+static uint32_t compat_picture_acks(const struct app *a) {
+    uint32_t pics = (uint32_t)((1ull << a->nwant) - 1);
+    for (int i = 0; i < a->npics; i++) if (!a->pic[i].done) pics &= ~(1u << i);
+    return pics;
+}
+static int compat_frame_slot(const struct app *a, unsigned i);
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
-    if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); }
+    if (a) {
+        m.app_id = a->id;
+        m.have_screen = a->ready;
+        if (FB_COMPAT_PHONE_ICONS) {
+            // Wait for each admitted static upload; acknowledge suppressed slots
+            // so older clients do not repeatedly resend their other pictures.
+            m.pics = compat_picture_acks(a);
+            if (compat_frame_slot(a, 0)) {
+                m.open |= PH_CAP_DIGAMMA_VIDEO | PH_CAP_DIGAMMA_PAD;
+                if (a->smooth_video) m.open |= PH_CAP_DIGAMMA_SMOOTH;
+                if (a->deadline_video) m.open |= PH_CAP_DIGAMMA_DEADLINE;
+            }
+        } else {
+            for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i;
+        }
+        m.live = live() && gobj_of(a->id) != NULL;
+        m.focused = g_focus == 1 && g_active == (int)(a - A);
+    }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
 // ---- pictures: an app's images painted into borrowed game textures (phonekit/picture.py) ----
@@ -801,7 +842,219 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i]; if (q != self && q->tex == tex && q->mem) return 1; }
     return 0;
 }
+#define DIGAMMA_FRAME_KEY UINT64_C(0x10a999ef905e45be) // phonekit.picture.key("audio_mix_haitian")
+static int compat_icon(const char *slug, const struct ph_reg *r) {
+    if (!r->npics || r->pic_w[0] != 256 || r->pic_h[0] != 256 ||
+        r->pic_fmt[0] != 0x62 || r->pic_size[0] != 65536) return 0;
+    if (!strcmp(slug, "fruitbasket")) return r->pic_key[0] == 0x4565e7460cd71e92ull;
+    if (!strcmp(slug, "digamma")) return r->npics == 1 && r->pic_key[0] == DIGAMMA_FRAME_KEY;
+    if (strcmp(slug, "fruityfish") || r->pic_key[0] != 0xec7a0bb0715e66c6ull) return 0;
+    // phonekit.picture.key('vehicle_underglow_off'), an existing 128px BC7 pool entry.
+    return r->npics > 1 && r->pic_key[1] == 0x256f03666f21b940ull &&
+           r->pic_w[1] == 128 && r->pic_h[1] == 128 &&
+           r->pic_fmt[1] == 0x62 && r->pic_size[1] == 16384 ? 2 : 1;
+}
+static int compat_frame_slot(const struct app *a, unsigned i) {
+    return i == 0 && a->npics == 1 && !strcmp(a->slug, "digamma") &&
+           a->pic[0].key == DIGAMMA_FRAME_KEY && a->pic[0].size == 65536;
+}
+static int compat_frame_visible(const struct app *a) {
+    return live() && g_inapp && g_vpage == 1 && g_active >= 0 && a == &A[g_active];
+}
+static int compat_frame_bc7(const uint8_t *pixels, size_t size) {
+    for (size_t i = 0; i < size; i += 16)
+        if ((pixels[i] & 0x7f) != 0x40) return 0;
+    return 1;
+}
+static void compat_pics_reset(struct app *a) {
+    for (int i = 0; i < a->npics; i++) {
+        struct pic *p = &a->pic[i];
+        free(p->orig); free(p->stage); free(p->compat_painted);
+        p->orig = p->stage = p->compat_painted = NULL;
+        p->tex = p->mem = 0;
+        p->ngot = 0; p->done = p->gen = p->clash = p->frame_pending = p->showing_frame = 0;
+        p->frames_received = p->frames_replaced = p->frames_incomplete = 0;
+        if (p->got) memset(p->got, 0, (p->size + PH_CHUNK - 1) / PH_CHUNK);
+        if (p->data) memset(p->data, 0, p->size);
+    }
+}
+static int compat_picture_range(uint64_t mem, const void *buffer, size_t len) {
+    return !len || (mem && buffer && len - 1 <= UINT64_MAX - mem &&
+                   len - 1 <= UINTPTR_MAX - (uintptr_t)buffer);
+}
+static size_t compat_picture_piece(uint64_t mem, const void *buffer, size_t len) {
+    const size_t remote = 4096 - (size_t)(mem % 4096);
+    const size_t local = 4096 - (uintptr_t)buffer % 4096;
+    if (len > remote) len = remote;
+    if (len > local) len = local;
+    return len;
+}
+static int compat_picture_read(uint64_t mem, void *buffer, size_t len) {
+    if (!compat_picture_range(mem, buffer, len)) return -1;
+    uint8_t *bytes = buffer;
+    for (size_t pos = 0; pos < len;) {
+        size_t piece = compat_picture_piece(mem + pos, bytes + pos, len - pos);
+        if (dr(mem + pos, bytes + pos, piece)) return -1;
+        pos += piece;
+    }
+    return 0;
+}
+static int compat_icon_write(const struct pic *p, uint64_t mem, const uint8_t *image, const uint8_t *expected) {
+    uint8_t check[4096];
+    if (!compat_picture_range(mem, image, p->size)) return -1;
+    for (size_t pos = 0; pos < p->size;) {
+        size_t n = compat_picture_piece(mem + pos, image + pos, p->size - pos);
+        if (compat_picture_read(mem + pos, check, n) || memcmp(check, expected + pos, n)) return -1;
+        pos += n;
+    }
+    for (size_t pos = 0; pos < p->size;) {
+        size_t n = compat_picture_piece(mem + pos, image + pos, p->size - pos);
+        if (memcmp(image + pos, expected + pos, n)) {
+            uint64_t checked = 0;
+            if (!tex_check(p->tex, p, &checked) || checked != mem ||
+                compat_picture_read(mem + pos, check, n) || memcmp(check, expected + pos, n) ||
+                dw(mem + pos, image + pos, n)) return -1;
+        }
+        pos += n;
+    }
+    return 0;
+}
+static void compat_icon_paint(struct pic *p, uint64_t mem, const char *slug) {
+    // A later change belongs to the game or another mod. Leave it in place.
+    if (p->mem) return;
+    p->orig = malloc(p->size);
+    uint64_t checked = 0;
+    if (!p->orig || compat_picture_read(mem, p->orig, p->size) ||
+        !tex_check(p->tex, p, &checked) || checked != mem) {
+        free(p->orig);
+        p->orig = NULL;
+        return;
+    }
+    p->mem = mem;
+    if (!memcmp(p->orig, p->data, p->size)) {
+        free(p->orig);
+        p->orig = NULL;
+        return;
+    }
+    int result = compat_icon_write(p, mem, p->data, p->orig);
+    if (result) { free(p->orig); p->orig = NULL; }
+    L("compatibility icon: %s (rc %d)", slug, result);
+}
+static void compat_icon_release(const struct pic *p, uint64_t mem) {
+    compat_icon_write(p, mem, p->orig, p->data);
+}
+static void compat_frame_release(struct pic *p) {
+    if (p->mem && p->orig && p->compat_painted && p->tex && !p->clash) {
+        uint64_t mem = 0;
+        if (g_pid < 0 || tex_find(p) != p->tex || !tex_check(p->tex, p, &mem) || mem != p->mem ||
+            compat_icon_write(p, mem, p->orig, p->compat_painted)) p->clash = 1;
+    }
+    free(p->orig); free(p->compat_painted);
+    p->orig = p->compat_painted = NULL;
+    p->tex = p->mem = 0;
+    p->frame_pending = p->showing_frame = 0;
+}
+static int compat_frame_tick(struct app *a, struct pic *p) {
+    const int visible = compat_frame_visible(a);
+    if (!visible) {
+        p->frame_pending = 0;
+        if (!p->icon) {
+            compat_frame_release(p);
+            return 0;
+        }
+        if (!p->done || (p->mem && !p->showing_frame)) return 0;
+    } else if (!p->frame_pending) {
+        return 0;
+    }
+    if (p->clash) return 0;
+    const uint8_t *image = visible ? p->data : p->icon;
+    uint64_t tex = tex_find(p), mem = 0;
+    if (!tex || !tex_check(tex, p, &mem) || tex_taken(tex, p)) return 0;
+    if (p->mem && (p->mem != mem || p->tex != tex)) {
+        p->clash = 1;
+        return 0;
+    }
+    if (!p->mem) {
+        p->orig = malloc(p->size);
+        p->compat_painted = malloc(p->size);
+        if (!p->orig || !p->compat_painted || compat_picture_read(mem, p->orig, p->size)) {
+            compat_frame_release(p);
+            return 0;
+        }
+        memcpy(p->compat_painted, p->orig, p->size);
+        p->tex = tex;
+    }
+    p->frame_pending = 0;
+    if (tex_find(p) != tex || compat_icon_write(p, mem, image, p->compat_painted)) {
+        // An allocation or ownership change ends this lease. Leave those pixels alone.
+        p->clash = 1;
+        L("digamma: display update rejected by texture guard");
+        return 0;
+    }
+    if (visible && !p->showing_frame) L("digamma: live display accepted");
+    if (!visible && !p->mem) L("compatibility icon: digamma");
+    p->mem = mem;
+    p->showing_frame = visible;
+    memcpy(p->compat_painted, image, p->size);
+    return visible;
+}
+static double next_digamma_paint;
+static void digamma_video_tick(double t) {
+    static double report_start, paint_total, paint_peak;
+    static unsigned painted;
+    for (int k = 0; k < PH_MAXAPPS; k++) {
+        struct app *a = &A[k];
+        if (!a->used || !compat_frame_slot(a, 0)) continue;
+        struct pic *p = &a->pic[0];
+        if (!compat_frame_visible(a)) {
+            p->frame_pending = 0;
+            if (!p->icon || p->showing_frame) compat_frame_tick(a, p);
+            next_digamma_paint = report_start = paint_total = paint_peak = 0;
+            painted = p->frames_received = p->frames_replaced = p->frames_incomplete = 0;
+            continue;
+        }
+        if (!report_start) report_start = t;
+        double interval = a->smooth_video ? FB_DIGAMMA_SMOOTH_SECONDS : FB_DIGAMMA_FRAME_SECONDS;
+        if (a->deadline_video) interval = FB_DIGAMMA_NATIVE_MIN_SECONDS;
+        if (p->frame_pending && !p->clash && fb_frame_due(t, &next_digamma_paint, interval)) {
+            double start = video_now();
+            if (compat_frame_tick(a, p)) {
+                double duration = video_now() - start;
+                paint_total += duration;
+                if (duration > paint_peak) paint_peak = duration;
+                painted++;
+            }
+        }
+        if (t - report_start >= 5) {
+            if (p->frames_received || p->frames_incomplete) L("digamma: wrote %u frames in %.1f s (%u received, %u superseded, %u incomplete, paint %.2f ms avg / %.2f ms peak)",
+                                      painted, t - report_start, p->frames_received, p->frames_replaced,
+                                      p->frames_incomplete,
+                                      painted ? 1000 * paint_total / painted : 0.0, 1000 * paint_peak);
+            report_start = t;
+            painted = p->frames_received = p->frames_replaced = p->frames_incomplete = 0;
+            paint_total = paint_peak = 0;
+        }
+    }
+}
+static void compat_pics_tick(double t) {          // every 0.5 s: find each finished picture's texture, paint it, keep it painted
+    static double tl; if (t - tl < 0.5 || g_pid < 0) return; tl = t;
+    if (!live()) return;
+    for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) {
+        struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
+        if (compat_frame_slot(&A[k], i)) {
+            if (!compat_frame_visible(&A[k])) compat_frame_tick(&A[k], p);
+            continue;
+        }
+        if (!p->done || p->mem) continue;
+        if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = tex_find(p); if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = 0; continue; } }
+        if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
+            if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
+            p->tex = 0; continue; }
+        compat_icon_paint(p, mem, A[k].slug);
+    }
+}
 static void pics_tick(double t) {          // every 0.5 s: find each finished picture's texture, paint it, keep it painted
+    if (FB_COMPAT_PHONE_ICONS) { compat_pics_tick(t); return; }
     static double tl; if (t - tl < 0.5 || g_pid < 0) return; tl = t;
     { static double t0; if (!t0) t0 = t; if (t - t0 > 20 && live()) tex_probe(); }
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) {
@@ -826,7 +1079,23 @@ static void pics_tick(double t) {          // every 0.5 s: find each finished pi
             L("picture %d of %s painted again (rc %d)", i, A[k].slug, dw(mem, p->data, p->size));
     }
 }
+static void compat_pics_release(struct app *a) {  // the textures' own pixels back
+    for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i]; uint64_t mem;
+        if (compat_frame_slot(a, i)) {
+            compat_frame_release(p);
+            free(p->data); free(p->got); free(p->stage); free(p->icon);
+            continue;
+        }
+        struct pic *o = pic_shared(p->key) ? pic_other(p->key, a) : NULL;
+        if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // still shown by another app
+        if (g_pid > 0 && p->orig && p->tex && tex_check(p->tex, p, &mem) && mem == p->mem) {
+            compat_icon_release(p, mem);
+        }
+        free(p->data); free(p->got); free(p->orig); free(p->stage); }
+    a->npics = 0;
+}
 static void pics_release(struct app *a) {  // the textures' own pixels back
+    if (FB_COMPAT_PHONE_ICONS) { compat_pics_release(a); return; }
     for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i]; uint64_t mem;
         struct pic *o = pic_shared(p->key) ? pic_other(p->key, a) : NULL;
         if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // still shown by another app
@@ -838,7 +1107,6 @@ static void launch_note(const char *slug, int stopped);
 // the app on screen restarted (e.g. FruitBasket reinstalling itself): its old screen stays shown, so when it is back it
 // is the active app again (else page changes and Circle went nowhere and the phone was stuck on that page)
 static char g_was[24]; static double g_wast;
-static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static void vpage_force(void);
 static void app_drop(int k, const char *why) {
     struct app *a = &A[k]; if (!a->used) return;
@@ -851,6 +1119,52 @@ static void app_drop(int k, const char *why) {
     g_gdirty = 1; card_update();
 }
 static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && !strncmp(A[k].slug, slug, 24)) return &A[k]; return NULL; }
+static void compat_receive_picture(struct app *a, const struct ph_pic *packet, ssize_t n) {
+    if (n < (ssize_t)offsetof(struct ph_pic, data) || packet->idx >= a->npics) return;
+    int frame = compat_frame_slot(a, packet->idx);
+    if (packet->gen != 0 && (!frame || !compat_frame_visible(a))) return;
+    struct pic *p = &a->pic[packet->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+    if (frame && p->icon && !p->done && packet->gen != 0) return;
+    if (frame && ((packet->gen == 0 && p->done) ||
+        (packet->gen && packet->gen != p->gen && !fb_frame_newer(packet->gen, p->gen)))) return;
+    if (packet->off >= p->size || packet->off % PH_CHUNK) return;
+    size_t left = p->size - packet->off;
+    if (packet->n != (left < PH_CHUNK ? left : PH_CHUNK) ||
+        n < (ssize_t)(offsetof(struct ph_pic, data) + packet->n)) return;
+    if (packet->gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
+        if (frame && p->gen && p->ngot && p->ngot < nch) p->frames_incomplete++;
+        p->gen = packet->gen; memset(p->got, 0, nch); p->ngot = 0;
+        if (p->done && !p->stage) p->stage = malloc(p->size);
+    }
+    uint8_t *dst = p->done ? p->stage : p->data;
+    if (dst && p->ngot < nch) {
+        memcpy(dst + packet->off, packet->data, packet->n);
+        if (!p->got[packet->off / PH_CHUNK]) { p->got[packet->off / PH_CHUNK] = 1; p->ngot++; }
+        if (p->ngot == nch) {
+            int valid = !frame || compat_frame_bc7(dst, p->size);
+            if (valid && !p->done) {
+                if (frame && p->icon) memcpy(p->icon, dst, p->size);
+                p->done = 1;
+                L("app %s: picture %d complete (%u bytes)", a->slug, packet->idx, p->size);
+            } else if (valid) {
+                if (frame) {
+                    uint8_t *previous = p->data;
+                    p->data = p->stage;
+                    p->stage = previous;
+                } else {
+                    memcpy(p->data, p->stage, p->size);
+                    p->mem = 0;
+                }
+            }
+            if (valid && frame && packet->gen != 0) {
+                p->frames_received++;
+                p->frames_replaced += p->frame_pending != 0;
+                p->frame_pending = 1;
+            }
+            if (!frame) { free(p->stage); p->stage = NULL; }
+        }
+    }
+}
 static void net_poll(double t) {
     union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
@@ -875,19 +1189,26 @@ static void net_poll(double t) {
             if (!a->screen || !a->got) { app_drop(k, "out of memory"); continue; }
             for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) a->want[i] = m.r.pic_key[i];
             a->nwant = m.r.npics < PH_MAXPICS ? m.r.npics : PH_MAXPICS;
-            for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) {
+            int picture_count = FB_COMPAT_PHONE_ICONS ? compat_icon(a->slug, &m.r) : a->nwant;
+            for (int i = 0; i < picture_count; i++) {
                 struct pic *p = &a->pic[a->npics];
                 if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX || pic_owner(m.r.pic_key[i], a)) { L("app %s: picture %d refused (size %u or texture taken)", a->slug, i, m.r.pic_size[i]); break; }
                 p->key = m.r.pic_key[i]; p->size = m.r.pic_size[i]; p->w = m.r.pic_w[i]; p->h = m.r.pic_h[i]; p->fmt = m.r.pic_fmt[i];
                 p->data = malloc(p->size); p->got = calloc((p->size + PH_CHUNK - 1) / PH_CHUNK, 1);
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
                 a->npics++;
+                if (FB_COMPAT_PHONE_ICONS && (m.r.flags & PH_REG_DIGAMMA_ICON) && compat_frame_slot(a, i))
+                    p->icon = malloc(p->size);
             }
+            a->smooth_video = FB_COMPAT_PHONE_ICONS && a->single && compat_frame_slot(a, 0) &&
+                              (m.r.flags & PH_REG_DIGAMMA_SMOOTH);
+            a->deadline_video = a->smooth_video && (m.r.flags & PH_REG_DIGAMMA_DEADLINE);
             L("app %s (%s) registered: id %x, glyph %u, %u events, screen %u bytes, %d pictures", a->slug, a->name, a->id, a->glyph, a->nev, a->ssize, a->npics);
             reply(a, &from, PH_ACK, a->slug, a->token); continue;
         }
         if (!a || a->token != m.h.token) { if (m.h.type != PH_BYE) reply(NULL, &from, PH_RESET, m.h.slug, m.h.token); continue; }
         a->heard = t; a->addr = from;
+        if (FB_COMPAT_PHONE_ICONS && m.h.type == PH_PIC) { compat_receive_picture(a, &m.p, n); continue; }
         switch (m.h.type) {
         case PH_SCR:
             if (!a->ready && m.s.off % PH_CHUNK == 0 && m.s.n <= PH_CHUNK && m.s.off + m.s.n <= a->ssize && n >= (ssize_t)(offsetof(struct ph_scr, data) + m.s.n)) {
@@ -924,6 +1245,7 @@ static void net_poll(double t) {
 }
 static void apps_timeout(double t) {
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && t - A[k].heard > PH_TIMEOUT) app_drop(k, "no heartbeat");
+    if (FB_COMPAT_PHONE_ICONS) return;
     // an app whose pictures were refused (another app held the textures, e.g. an older build of that app): once they
     // are free, it registers again and gets them (else it showed the other app's images until it restarted)
     for (int k = 0; k < PH_MAXAPPS; k++) {
@@ -950,6 +1272,77 @@ static void send_event(struct app *a, int ev) {
 // On the home grid a focus applies at once: holding it (it once filtered a stray re-post after Cross) opened the app
 // focused before when Cross came within the hold (seen: Jellyfin FM left, ps5-mvfg focused, Cross 350 ms later).
 static int g_held, g_onpage; static uint32_t g_hold4[4]; static double g_holdt, g_holdfor;
+
+static void digamma_pad_reply(const struct app *a, int active, uint16_t held) {
+    static uint32_t sequence;
+    struct ph_pad m = {0};
+    m.h.type = PH_PAD;
+    m.h.ver = PH_VER;
+    m.h.len = sizeof m;
+    m.h.token = a->token;
+    memcpy(m.h.slug, a->slug, sizeof m.h.slug);
+    m.sequence = ++sequence;
+    m.active = !!active;
+    m.held = active ? (uint8_t)held : 0;
+    m.held_hi = active ? (uint8_t)(held >> 8) : 0;
+    sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)&a->addr, sizeof a->addr);
+}
+
+static void digamma_pad_tick(void) {
+    static int previous = -1, armed;
+    static uint32_t token;
+    int index = -1;
+    if (!g_held && g_active >= 0 && g_active < PH_MAXAPPS &&
+        compat_frame_slot(&A[g_active], 0) && A[g_active].single &&
+        !A[g_active].stale && compat_frame_visible(&A[g_active]))
+        index = g_active;
+
+    if (index != previous || (index >= 0 && token != A[index].token)) {
+        if (previous >= 0 && A[previous].used && A[previous].token == token)
+            digamma_pad_reply(&A[previous], 0, 0);
+        previous = index;
+        token = index >= 0 ? A[index].token : 0;
+        armed = 0;
+    }
+    if (index < 0) return;
+
+    // PPSA38500 01.002.001: FruityFish's verified pad-0 held word.
+    // Observe it only after this session's build checks and phone hooks succeed.
+    uint32_t encoded = 0;
+    if (dr(UINT64_C(0xE463660), &encoded, sizeof encoded)) {
+        digamma_pad_reply(&A[index], 0, 0);
+        armed = 0;
+        return;
+    }
+    uint16_t held = fb_digamma_buttons(encoded);
+    // Cross that opened Play is still held. Start after the opening press is released.
+    if (!held) armed = 1;
+    digamma_pad_reply(&A[index], 1, armed ? held : 0);
+}
+static int digamma_smooth_play(void) {
+    if (g_held || g_active < 0 || g_active >= PH_MAXAPPS) return 0;
+    const struct app *a = &A[g_active];
+    if (!a->used || !a->smooth_video || a->stale || !compat_frame_visible(a)) return 0;
+    return a->deadline_video ? 2 : 1;
+}
+
+static void digamma_video_wait(double full_tick) {
+    const struct pic *pic = &A[g_active].pic[0];
+    double now = video_now();
+    int wait = fb_wait_us(full_tick + .020 - now, FB_DIGAMMA_POLL_US);
+    if (pic->frame_pending && !pic->clash) wait = fb_wait_us(next_digamma_paint - now, wait);
+    fd_set readable;
+    FD_ZERO(&readable); FD_SET(g_sock, &readable);
+    struct timeval timeout = {0, wait};
+    select(g_sock + 1, &readable, NULL, NULL, &timeout);
+}
+
+static void digamma_service_video(double now, int deadline) {
+    static double next_pad;
+    const double period = FB_DIGAMMA_POLL_US / 1000000.0;
+    if (!deadline || fb_frame_due(now, &next_pad, period)) digamma_pad_tick();
+    digamma_video_tick(video_now());
+}
 static uint32_t g_lastgrid;   // the grid icon focused when the app was opened (a bounce re-posts it)
 static double ms(void) { double t = phone_now(); return (t - (long)t) * 1000; }   // log: the millisecond   // g_onpage: page n >= 1 on screen
 static void vpage_reset(void);
@@ -1260,6 +1653,7 @@ int main(void) {
     mkdir(ROOT, 0777); mkdir(PDIR, 0777); mkdir(FB_APPS, 0777);
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
     L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
+    if (FB_COMPAT_PHONE_ICONS) L("compatibility mode: Plexify icon + static theme, FruitBasket icon");
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
     fb_put(PDIR "/version", PHONED_VERSION "\n", strlen(PHONED_VERSION) + 1);   // (FruitBasket shows it: Installed)
     unlink(PDIR "/stale");
@@ -1271,16 +1665,34 @@ int main(void) {
     { FILE *o = fopen("/data/gta6-fm/phoned.owner", "r+"); if (o) { fputs(tok, o); fclose(o); } }   // a pre-0.1 host: exits
     g_sock = socket(AF_INET, SOCK_DGRAM, 0);
     { int one = 1; setsockopt(g_sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-      int rb = 4 << 20; setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &rb, sizeof rb);   // a screen's chunks come faster than one loop (up to 20 ms)
+      const int buffers[] = {4 << 20, 512 << 10, 256 << 10, 128 << 10};
+      for (size_t i = 0; i < sizeof buffers / sizeof buffers[0]; i++)
+          if (!setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &buffers[i], sizeof buffers[i])) break;
+      if (FB_COMPAT_PHONE_ICONS) {
+          int effective = 0; socklen_t size = sizeof effective;
+          if (!getsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &effective, &size)) L("Phone receive buffer: %d bytes", effective);
+      }
       struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(PH_PORT); a.sin_addr.s_addr = htonl(0x7f000001);
       for (int i = 0; i < 50 && bind(g_sock, (struct sockaddr *)&a, sizeof a); i++) usleep(100000);   // an older host may still hold the port
     }
     int state = 0; uint32_t wseen = 0, eseen = 0, lastcalls = 0, hits[NFILES + 1] = {0}; double towner = 0, tseen = 0, tlog = 0, t0 = phone_now(), tlaunch = 0; int ready = 0;
     struct stat st;
-    while (stat(PDIR "/stop", &st)) {
-        usleep(state == 2 ? 20000 : 5000);
+    double full_tick = 0;
+    while (1) {
+        const int smooth = FB_COMPAT_PHONE_ICONS && state == 2 ? digamma_smooth_play() : 0;
+        if (smooth == 2) digamma_video_wait(full_tick);
+        else usleep(smooth ? FB_DIGAMMA_POLL_US : state == 2 ? 20000 : 5000);
         double t = phone_now();
-        net_poll(t); apps_timeout(t);
+        net_poll(t);
+        double video_time = video_now();
+        // Keep all other host work on its normal cadence while servicing gameplay.
+        if (smooth && video_time >= full_tick && video_time - full_tick < 0.020) {
+            digamma_service_video(video_time, smooth == 2);
+            continue;
+        }
+        full_tick = video_time;
+        if (!stat(PDIR "/stop", &st)) break;
+        apps_timeout(t);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
         host_tick(t);
         if (!ready && t - t0 > 4) { ready = 1;   // started, its apps and boot payloads launched: say so (the PS5's own notification)
@@ -1298,6 +1710,8 @@ int main(void) {
             if (p != g_pid) {
                 if (g_pid > 0) { L("game %d gone", (int)g_pid); if (g_twatch) g_twatch = time(NULL) + 10; }   // a crash's dump can come later
                 g_pid = p; state = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
+                if (FB_COMPAT_PHONE_ICONS) for (int k = 0; k < PH_MAXAPPS; k++)
+                    if (A[k].used) compat_pics_reset(&A[k]);
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
                 g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
                 set_int(3, 0); card_update();   // values again for the new session
@@ -1354,6 +1768,9 @@ int main(void) {
         }
         focus_tick(t); fpage_tick(t);
         if (g_active >= 0) screen_switch(g_active);   // no-op while TAB[3] already holds the active app's page
+        if (FB_COMPAT_PHONE_ICONS) {
+            digamma_service_video(video_now(), digamma_smooth_play() == 2);
+        }
         values_sync();
     }
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) { reply(&A[k], &A[k].addr, PH_RESET, A[k].slug, A[k].token); pics_release(&A[k]); }

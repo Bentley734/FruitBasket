@@ -4,6 +4,10 @@
 SDK_DIR := .
 RT      := runtime
 B       := build
+FB_COMPAT_PHONE_ICONS ?= 0
+ifeq ($(FB_COMPAT_PHONE_ICONS),1)
+B       := build/compat
+endif
 
 PS5_PAYLOAD_SDK ?= $(firstword $(wildcard $(HOME)/.local/opt/ps5-payload-sdk /opt/ps5-payload-sdk))
 ifeq ($(PS5_PAYLOAD_SDK),)
@@ -14,6 +18,7 @@ export LLVM_CONFIG
 
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 CFLAGS  := -target x86_64-sie-ps5 -Wl,--build-id=sha1 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
+CFLAGS  += -DFB_COMPAT_PHONE_ICONS=$(FB_COMPAT_PHONE_ICONS)
 LAYOUT_DEPS := $(wildcard layout/phonekit/*.py)
 
 all: $(B)/phoned.elf
@@ -25,6 +30,8 @@ $(B)/phoned.elf: $(RT)/host.c $(RT)/edit.c $(RT)/proto.h $(RT)/fbutil.h $(RT)/sh
 	$(eval PV := $(FB_VER)$(if $(DEV),.$(shell date +%y%m%d%H%M)))
 	$(CC) $(CFLAGS) -DPHONED_VERSION='"$(PV)"' -DFB_STAMP='"PHSTAMP:$(shell cat $^ | sha1sum | cut -c1-16):$(shell stat -c %Y $^ | sort -n | tail -1)"' -o $@ $(RT)/host.c -lkernel_sys
 	echo $(PV) > $(B)/phoned.version
+
+$(B)/phoned.elf: $(RT)/digamma_controls.h $(RT)/video_timing.h
 
 $(B)/files.h: $(LAYOUT_DEPS)
 	python3 -c 'import sys; sys.path.insert(0, "layout"); from phonekit import framework; framework.build(sys.argv[1])' $(B)

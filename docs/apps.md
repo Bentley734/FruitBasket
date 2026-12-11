@@ -140,6 +140,17 @@ shows the other app's images. Every app picks from the same pool in the same ord
 pictures a reserved set (`picture.RESERVED`). Images every app draws the same (link logos, look's back chevron) use
 `picture.SHARED`.
 
+### Opt-in compatibility host
+
+Use `make -C sdk FB_COMPAT_PHONE_ICONS=1` to build `sdk/build/compat/phoned.elf` with scoped picture support for
+FruitBasket, FruityFish-compatible apps such as Plexify, and Digamma. This mode admits only the expected texture keys,
+dimensions and formats for supported apps. Use the standard host build when developing other picture apps.
+
+Digamma's live picture and controller input use player page 1. The SDK client can request paced video with
+`FB_CLIENT_FAST_TICK` and `FB_DIGAMMA_FRAME_ICON`, and native scheduling with `FB_DIGAMMA_SMOOTH` and
+`FB_DIGAMMA_DEADLINE`. Use `phone_pad_state_extended()` to consume held buttons and press edges from the foreground
+player. The host restores the custom icon after gameplay if it still owns the texture.
+
 ### Events
 
 `button('HELLO_TAP', ...)` gives `EV_HELLO_TAP` in `build/app_gen.h`. Event names are global in the game, so prefix
