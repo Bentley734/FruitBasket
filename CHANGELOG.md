@@ -9,6 +9,7 @@
 - App pages now show when an app loads and when it updates
 - When an app is missing something it needs (like its payload), its "Needs" screen now only lists what's actually missing instead of everything
 - New app releases on GitHub should now reach the store by themselves
+- App makers can now release just one file, `install-<app>.elf`, for both the store and offline installs
 
 ## 0.2.0
 
