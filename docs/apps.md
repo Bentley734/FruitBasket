@@ -126,13 +126,13 @@ Widgets for values (one app event each: D-pad Left posts it with `PHONE_EV_LEFT`
 The keys light up while the row has focus. In `app_event()`, `phone_repeat()` counts how many times the same event and
 direction arrived just before, each within 0.35 s (`PHONE_REPEAT_S`). It is 0 on a fresh press and rises while the
 button is held or tapped quickly. Use it for fine steps on a tap and coarse steps while held:
-`step = r < 3 ? 1 : r < 10 ? 10 : 25` (FruityFish's delay).
+`step = r < 3 ? 1 : r < 10 ? 10 : 25` (FruityMusic's delay).
 
 Rich labels (`rich=True`) take the game's codes: `~n~` new line, `~COLOR_PHONE_OS_BLUE~...~s~` a color.
 
 A text holds up to 511 bytes, and `~n~` breaks the line, so a list is one multi-line label over a column of focusable
 rows. A line of text is 51 units tall at 38 pt. Make each row a whole number of lines tall, or the text drifts off
-the rows. See FruityFish's `phone/layout.py` ([FruityFish](https://github.com/hadobedo/FruityFish)).
+the rows. See FruityMusic's `phone/layout.py` ([FruityMusic](https://github.com/hadobedo/FruityMusic)).
 
 ### Pages
 

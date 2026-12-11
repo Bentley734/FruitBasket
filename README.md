@@ -24,12 +24,12 @@ Get apps from Get Apps. Updates show up in Installed, even updates for FruitBask
   ([my fork](https://github.com/hadobedo/ps5-mvfg)), with its menu on the phone. Made to run alongside FruitBasket and
   other mods like ViceTuner, VI-Patch and GTA6-FM. Should be merged into
   [Sword's main](https://github.com/mastersword64/ps5-mvfg) soon; this app will switch to that then.
-- **[FruityFish](https://github.com/hadobedo/FruityFish)**: your Jellyfin music on the car radio.
+- **[FruityMusic](https://github.com/hadobedo/FruityMusic)**: your music on the radio: Jellyfin, Plex or local files.
 - **Hello World**: SDK example, starting point for your own apps.
 
 <p align="center">
   <img src="docs/readme/apps/mvfg.jpg" alt="ps5-mvfg (fork): the Frame Gen page" width="32%">
-  <a href="https://github.com/hadobedo/FruityFish"><img src="docs/readme/apps/fruityfish.jpg" alt="FruityFish: now playing" width="32%"></a>
+  <a href="https://github.com/hadobedo/FruityMusic"><img src="docs/readme/apps/fruityfish.jpg" alt="FruityMusic: now playing" width="32%"></a>
   <img src="docs/readme/apps/hello.jpg" alt="Hello World" width="32%">
 </p>
 
