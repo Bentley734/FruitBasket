@@ -26,9 +26,10 @@ Browse apps in the Apps tab. Updates, FruitBasket's own included, show up in Ins
 - **Hello World**: [SDK](#make-your-own-apps) example.
 
 <p align="center">
-  <img src="docs/readme/apps/mvfg.jpg" alt="ps5-mvfg (fork): the Frame Gen page" width="32%">
-  <a href="https://github.com/hadobedo/FruityMusic"><img src="docs/readme/apps/fruityfish.jpg" alt="FruityMusic: now playing" width="32%"></a>
-  <img src="docs/readme/apps/hello.jpg" alt="Hello World" width="32%">
+  <img src="docs/readme/apps/mvfg.jpg" alt="ps5-mvfg (fork): the Frame Gen page" width="24%">
+  <a href="https://github.com/hadobedo/FruityMusic"><img src="docs/readme/apps/fruitymusic.jpg" alt="FruityMusic: now playing" width="24%"></a>
+  <a href="https://github.com/hadobedo/PedSwitcher"><img src="docs/readme/apps/pedswitcher.jpg" alt="PedSwitcher" width="24%"></a>
+  <img src="docs/readme/apps/hello.jpg" alt="Hello World" width="24%">
 </p>
 
 My apps are in [FruitBasket-repo](https://github.com/hadobedo/FruitBasket-repo). **Want your app or menu in it? PLEASE open a PR!!!**
