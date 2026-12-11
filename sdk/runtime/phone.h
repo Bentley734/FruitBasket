@@ -54,6 +54,7 @@ void phone_variant(int v);                 // with @app.variant: 1 = register th
                                            // 0 = the app's own; applied once the app has been left (2 s without focus)
 uint64_t phone_code_alloc(const char *tag, uint32_t len, uint64_t near);   // executable space in the game for the app's
                                            // own hooks (fbcode.h: rules, PH_CODE_* in phone_code_status()); 0: none. FruitBasket 0.2
-int phone_code_status(void);               // the last phone_code_alloc's PH_CODE_* (proto.h)
+uint64_t phone_data_alloc(const char *tag, uint32_t len);   // writable game memory for the app's caves' data (fbcode.h); 0: none
+int phone_code_status(void);               // the last phone_code_alloc's / phone_data_alloc's PH_CODE_* (proto.h)
 int phone_trigger(const char *name);       // <dir>/<name> exists: delete it and return 1 (handy for tests)
 // triggers the client handles: <dir>/stop (leave the phone and exit)

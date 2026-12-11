@@ -59,6 +59,11 @@ uint64_t phone_code_alloc(const char *tag, uint32_t len, uint64_t near) {
     if (at) phone_log("code space %s: %u bytes at %#lx", tag, len, (unsigned long)at); else phone_log("code space %s: none (%s)", tag, fb_code_err(g_codest));
     return at;
 }
+uint64_t phone_data_alloc(const char *tag, uint32_t len) {
+    uint64_t at = fb_data_alloc(tag, len, &g_codest);
+    if (at) phone_log("data space %s: %u bytes at %#lx", tag, len, (unsigned long)at); else phone_log("data space %s: none (%s)", tag, fb_code_err(g_codest));
+    return at;
+}
 int phone_trigger(const char *name) {
     char p[160]; snprintf(p, sizeof p, DIR "/%s", name); struct stat st;
     if (stat(p, &st)) return 0; unlink(p); return 1;

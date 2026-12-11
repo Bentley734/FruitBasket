@@ -1156,9 +1156,16 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
 static const uint8_t CP_SIG[16] = {0x48,0x83,0x3d,0xc2,0xe0,0x18,0x00,0x00,0x75,0xac,0xeb,0xb6,0x31,0xdb,0xeb,0xe7};   // its last code bytes
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_cp[CP_N];
 static int g_cpn, g_cpok; static pid_t g_cppid = -1;
+#define DP_SIZE 0x10000u
+static struct { char tag[32]; uint64_t at; uint32_t len; } g_dp[CP_N];
+static int g_dpn; static uint64_t g_dpbase; static pid_t g_dppid = -1;
 static void cp_save(void) {
     FILE *f = fopen(CODEF ".new", "w"); if (!f) return;
     fprintf(f, "pid %d\n", (int)g_cppid); for (int i = 0; i < g_cpn; i++) fprintf(f, "%lx %u %s\n", (unsigned long)g_cp[i].at, g_cp[i].len, g_cp[i].tag);
+    if (g_dppid == g_cppid) {   // the data space's (dp_*), when it belongs to this game
+        if (g_dpbase) fprintf(f, "D %lx %u\n", (unsigned long)g_dpbase, DP_SIZE);
+        for (int i = 0; i < g_dpn; i++) fprintf(f, "d %lx %u %s\n", (unsigned long)g_dp[i].at, g_dp[i].len, g_dp[i].tag);
+    }
     fclose(f); rename(CODEF ".new", CODEF);
 }
 static int cp_used(uint64_t a, uint64_t b) { for (int i = 0; i < g_cpn; i++) if (a < g_cp[i].at + g_cp[i].len + 64 && g_cp[i].at < b + 64) return 1; return 0; }
@@ -1204,11 +1211,61 @@ static int cp_alloc(const char *tag, uint32_t len, uint64_t near, uint64_t *out)
     }
     return PH_CODE_FULL;
 }
+// ---- data space for payloads (fbcode.h fb_data_alloc, PH_DATA): no fixed "free" area of the game's memory is proven
+// unused, so the game gives us a block of its own heap: operator new (NEWF, load.asm's) called once per game process on
+// a script thread through the always-on hook (NCREQ 4) and a thunk in our code space. Never freed (the game doesn't
+// know it), it lasts the game's run; handed out by tag like code (16-aligned), in the same ledger ("D" / "d" lines).
+static void dp_load(void) {
+    if (g_dppid == g_pid) return;
+    g_dppid = g_pid; g_dpn = 0; g_dpbase = 0;
+    char *b = fb_slurp(CODEF, 16384, NULL); int pid = -1;
+    if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)
+        for (char *l = strchr(b, '\n'); l; l = strchr(l, '\n')) {
+            l++; unsigned long at; unsigned len; char tag[32];
+            if (sscanf(l, "D %lx %u", &at, &len) == 2 && len == DP_SIZE) g_dpbase = at;
+            else if (g_dpn < CP_N && sscanf(l, "d %lx %u %31s", &at, &len, tag) == 3) { g_dp[g_dpn].at = at; g_dp[g_dpn].len = len; snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dpn++; }
+        }
+    free(b);
+    for (int i = 0; i < g_dpn; i++) if (!g_dpbase || g_dp[i].at < g_dpbase || g_dp[i].at + g_dp[i].len > g_dpbase + DP_SIZE) { g_dpn = 0; break; }
+}
+static uint64_t dp_heap(void) {   // operator new(DP_SIZE) on a script thread: 0 = not now
+    static const uint8_t th[] = {0x53, 0x48,0x8b,0x5f,0x08, 0x48,0x8b,0x07, 0x48,0x8b,0x38, 0xb8,0x00,0xb7,0x46,0x00, 0xff,0xd0, 0x48,0x89,0x03, 0x5b, 0xc3};
+    // push rbx; mov rbx,[rdi+8] (NCRET); mov rax,[rdi]; mov rdi,[rax] (arg 0: the size); mov eax,NEWF; call rax; mov [rbx],rax; pop rbx; ret
+    uint64_t at = 0, ret = 0; uint8_t cur[sizeof th];
+    if (cp_alloc("fb.newthunk", sizeof th, 0, &at)) { L("data space: no code space for the thunk"); return 0; }
+    if (dr(at, cur, sizeof cur)) return 0;
+    if (memcmp(cur, th, sizeof th)) { if (cur[0] != 0x0f || cur[1] != 0x0b || prw(at, (void *)th, sizeof th, 1)) { L("data space: the thunk's block isn't ours"); return 0; } }
+    uint32_t b0 = rdw(CTL + 0xe74), req = rdw(CTL + 0xe40); usleep(100000);
+    if (rdw(CTL + 0xe74) == b0) { L("data space: the always-on hook isn't running (no native calls with the phone closed)"); return 0; }
+    if (req != 0 && req != 3) { L("data space: a native call is running (%u): later", req); return 0; }
+    uint32_t sid = rdw(CTL + 0xe68);
+    if (w64(CTL + 0x650, DP_SIZE) || w32(CTL + 0xe44, 1) || w64(CTL + 0xe48, at) || w64(CTL + 0xe50, 0) || w32(CTL + 0xe68, 0) || w32(CTL + 0xe70, 0) || w32(CTL + 0xe40, 4)) return 0;
+    for (int i = 0; i < 200 && rdw(CTL + 0xe40) != 3; i++) usleep(5000);
+    int done = rdw(CTL + 0xe40) == 3; if (done) ret = rq(CTL + 0xe50);
+    if (!done && rdw(CTL + 0xe40) == 4) w32(CTL + 0xe40, 0);   // (not taken in 1 s: withdrawn)
+    w32(CTL + 0xe68, sid); if (done) w32(CTL + 0xe40, 0);
+    L("data space: the game's heap gave %#lx (%u bytes)%s", (unsigned long)ret, DP_SIZE, done ? "" : ": no answer");
+    return done ? ret : 0;
+}
+static int dp_alloc(const char *tag, uint32_t len, uint64_t *out) {
+    if (g_pid <= 0 || !g_cr3) return PH_CODE_NOGAME;
+    if (!len || len > DP_SIZE || !tag[0] || strchr(tag, ' ') || strchr(tag, '\n')) return PH_CODE_BAD;
+    if (!cp_session()) return PH_CODE_NOPOOL;
+    dp_load();
+    for (int i = 0; i < g_dpn; i++) if (!strcmp(g_dp[i].tag, tag) && len <= g_dp[i].len) { *out = g_dp[i].at; return PH_CODE_OK; }
+    if (g_dpn >= CP_N) return PH_CODE_FULL;
+    if (!g_dpbase && !(g_dpbase = dp_heap())) return PH_CODE_NOPOOL;
+    uint64_t a = g_dpbase; for (int i = 0; i < g_dpn; i++) if (g_dp[i].at + g_dp[i].len > a) a = g_dp[i].at + g_dp[i].len;
+    a = (a + 15) & ~15ull; if (a + len > g_dpbase + DP_SIZE) return PH_CODE_FULL;
+    static uint8_t z[DP_SIZE]; if (dw(a, z, len)) return PH_CODE_NOPOOL;   // (zeroed: operator new's memory isn't)
+    snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dp[g_dpn].at = a; g_dp[g_dpn].len = len; g_dpn++;
+    cp_save(); L("data space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
+}
 static void cp_request(const struct ph_code *q, const struct sockaddr_in *to) {
     char tag[32]; memcpy(tag, q->tag, sizeof tag); tag[sizeof tag - 1] = 0;
     struct ph_codeack m; memset(&m, 0, sizeof m); uint64_t at = 0;
-    m.status = cp_alloc(tag, q->len, q->near, &at); m.addr = at; m.len = q->len;
-    if (m.status) L("code space: %s (%u bytes): refused (%d)", tag, q->len, m.status);
+    m.status = q->h.type == PH_DATA ? dp_alloc(tag, q->len, &at) : cp_alloc(tag, q->len, q->near, &at); m.addr = at; m.len = q->len;
+    if (m.status) L("%s space: %s (%u bytes): refused (%d)", q->h.type == PH_DATA ? "data" : "code", tag, q->len, m.status);
     m.h.type = PH_CODEACK; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = q->h.token; memcpy(m.h.slug, q->h.slug, sizeof m.h.slug); memcpy(m.tag, tag, sizeof tag);
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
@@ -1219,7 +1276,7 @@ static void net_poll(double t) {
         fl = sizeof from; ssize_t n = recvfrom(g_sock, &m, sizeof m, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
         if (n < (ssize_t)sizeof(struct ph_hdr) || m.h.ver != PH_VER) return;
         m.h.slug[sizeof m.h.slug - 1] = 0;
-        if (m.h.type == PH_CODE) { if (n >= (ssize_t)sizeof(struct ph_code)) cp_request(&m.c, &from); continue; }   // (any payload: no registration)
+        if (m.h.type == PH_CODE || m.h.type == PH_DATA) { if (n >= (ssize_t)sizeof(struct ph_code)) cp_request(&m.c, &from); continue; }   // (any payload: no registration)
         struct app *a = app_find(m.h.slug);
         if (m.h.type == PH_REG && n >= (ssize_t)PH_REG_V3) {
             if (a && a->token == m.h.token) { a->heard = t; a->addr = from; reply(a, &from, PH_ACK, a->slug, a->token); continue; }
@@ -1685,7 +1742,7 @@ int main(void) {
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
     L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
-    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code\n", strlen(PHONED_VERSION) + 18);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
+    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code data\n", strlen(PHONED_VERSION) + 23);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
     store_ensure();
     guard_load();

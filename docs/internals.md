@@ -211,7 +211,13 @@ mapped at `0x801a0000`: its code ends at `0x805ac04e` (phoned checks its last 16
 - The same tag in the same game process gets the same block back. The ledger is `<phoned>/code` (`pid`, then
   `address length tag`), so a phoned taking over keeps it. Nothing is freed until the game closes.
 - Code there is execute-only: data goes in writable game memory, not in the block.
-- `tests/codepool_test.py` runs the allocator on a made-up module tail.
+
+Data (`fb_data_alloc`, `phone_data_alloc`, `PH_DATA`): no fixed "free" area of the game's writable memory is proven
+unused (VI-Patch and frame generation keep their state at the end of the eboot's `.bss`), so phoned gets 64 KB of the
+game's own heap once per game process: `operator new` (load.asm's `NEWF`) called on a script thread through the
+always-on hook (`NCREQ 4`), via a 23-byte thunk in the code space (`fb.newthunk`). It needs that hook running. Blocks
+are 16-aligned and zeroed when new, by tag like code; the ledger's `D` line is the heap block, `d` lines are the blocks.
+- `tests/codepool_test.py` runs both allocators on a made-up game.
 
 ## After a game update
 

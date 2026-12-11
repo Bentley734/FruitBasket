@@ -19,6 +19,7 @@
 - apps that use 0.2 stuff show a "needs FruitBasket 0.2.0" screen on older phoned instead of breaking
 - native calls with the phone closed (NCREQ 4, pinned to a script with NCSID), see docs/internals.md
 - code space for apps' own hooks: `phone_code_alloc` / `fbcode.h` (any payload) hands out game code memory nobody else uses, instead of everyone picking spots in the same padding as VI-Patch and co
+- `phone_data_alloc` / `fb_data_alloc` the same for their data, from the game's own heap
 
 **Home screen card**
 - song title uses the whole width now, smaller skip / play buttons sit next to the subtitle, thinner progress bar

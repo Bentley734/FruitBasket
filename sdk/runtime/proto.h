@@ -37,7 +37,7 @@
 #define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
 #define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
 
-enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE,   // app -> host
+enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET, PH_CODEACK };                         // host -> app
 
 struct ph_hdr { uint8_t type, ver; uint16_t len; uint32_t token; char slug[24]; };   // token: this run of the app
@@ -68,6 +68,8 @@ struct ph_event { struct ph_hdr h; uint8_t ev, pad[3]; };
 // by tag; CODEACK answers (no registration needed, h.token echoed). The same tag in the same game process gets the same
 // block back (len up to the block's). A new block is filled with ud2 (0f 0b) until its owner writes it. near != 0: every
 // byte of the block is in rel32 reach of near (a hook site). The blocks last until the game closes.
+// DATA (same message, near unused): len bytes of writable game memory (16-aligned, zeroed when new), out of a block of
+// the game's own heap phoned gets once per game process; same tag, same block, until the game closes.
 struct ph_code { struct ph_hdr h; char tag[32]; uint32_t len, pad; uint64_t near; };
 struct ph_codeack { struct ph_hdr h; char tag[32]; uint64_t addr; uint32_t len; int32_t status; };
 enum { PH_CODE_OK = 0, PH_CODE_NOGAME, PH_CODE_NOPOOL, PH_CODE_FULL, PH_CODE_FAR, PH_CODE_BAD,
