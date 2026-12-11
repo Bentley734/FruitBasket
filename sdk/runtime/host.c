@@ -1200,7 +1200,9 @@ static uint8_t g_cpimg[CP_HI - CP_LO], g_cpknown[CP_HI - CP_LO];   // cp_write: 
 #define DP_SIZE 0x10000u
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_dp[CP_N];
 static int g_dpn; static uint64_t g_dpbase; static pid_t g_dppid = -1;
+static void dp_load(void);
 static void cp_save(void) {
+    if (g_cppid == g_pid && g_dppid != g_pid) dp_load();   // keep unread data entries before replacing the ledger
     FILE *f = fopen(CODEF ".new", "w"); if (!f) return;
     fprintf(f, "pid %d\n", (int)g_cppid); for (int i = 0; i < g_cpn; i++) fprintf(f, "%lx %u %s\n", (unsigned long)g_cp[i].at, g_cp[i].len, g_cp[i].tag);
     if (g_dppid == g_cppid) {   // the data space's (dp_*), when it belongs to this game
