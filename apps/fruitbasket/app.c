@@ -26,7 +26,7 @@
 #define DEFAULT_SOURCE "https://github.com/hadobedo/FruitBasket-repo"
 #define SOURCES FB_ROOT "/sources.txt"
 #define CACHE   FB_ROOT "/cache"
-#define ICONS   CACHE "/icons"                 // <slug>_<version>.bc7: the repos' app icons (ICON_SIZE bytes)
+#define ICONS   CACHE "/icons"                 // <sha256>.bc7: the repos' app icons (ICON_SIZE bytes; <slug>_<version>.bc7 from a repo without IconSHA256)
 #define ICON_SIZE 16384
 #define ROWS    6                       // layout.py ROWS (rows 0-2 in TEXT(0) / TEXT(1), 3-5 in TEXT(4) / TEXT(5): a text is 511 bytes)
 #define MAXPKG  128
@@ -46,7 +46,9 @@
 #define BODY_W   784                    // W - 2 * pt(15)
 #define BODY_LINES 10                   // BODY_LINES
 
-struct pkg { char slug[24], name[48], version[16], date[16], desc[96], changes[128], file[160], sha[65], icon[160], kind[12], depends[96], start[8], stop[8], restart[12], running[128]; uint32_t size; int src; };   // kind: "payload" or an app
+struct pkg { char slug[24], name[48], version[16], date[16], desc[96], changes[128], file[160], sha[65], icon[160], iconsha[65], kind[12], depends[96], start[8], stop[8], restart[12], running[128]; uint32_t size; int src; };   // kind: "payload" or an app
+static void icon_cached(const struct pkg *p, char *o, size_t n) {   // where a package's icon is cached
+    if (p->iconsha[0]) snprintf(o, n, ICONS "/%.64s.bc7", p->iconsha); else snprintf(o, n, ICONS "/%s_%s.bc7", p->slug, p->version); }
 struct src { char url[200], shown[200], name[48]; int err; };   // url: what is fetched; shown: as written
 struct inst { char slug[24], name[48], version[16], depends[96], running[128]; uint32_t size; int payload, sent; };   // sent: on the phone without an app.elf (sent straight to the ELF loader: phoned/apps); size unknown
 
@@ -115,7 +117,7 @@ static int parse_packages(char *text, int src, struct pkg *out, int max) {
                    field(line, "Version", p.version, sizeof p.version) || field(line, "Date", p.date, sizeof p.date) ||
                    field(line, "Description", p.desc, sizeof p.desc) || field(line, "Changes", p.changes, sizeof p.changes) ||
                    field(line, "Filename", p.file, sizeof p.file) || field(line, "SHA256", p.sha, sizeof p.sha) ||
-                   field(line, "Icon", p.icon, sizeof p.icon) || field(line, "Kind", p.kind, sizeof p.kind) ||
+                   field(line, "Icon", p.icon, sizeof p.icon) || field(line, "IconSHA256", p.iconsha, sizeof p.iconsha) || field(line, "Kind", p.kind, sizeof p.kind) ||
                    field(line, "Depends", p.depends, sizeof p.depends) || field(line, "Start", p.start, sizeof p.start) || field(line, "Stop", p.stop, sizeof p.stop) || field(line, "Restart", p.restart, sizeof p.restart) ||
                    field(line, "Running", p.running, sizeof p.running)) {}
         else if (field(line, "Size", num, sizeof num)) p.size = (uint32_t)strtoul(num, NULL, 10);
@@ -173,13 +175,24 @@ static void refresh(void) {
         if (txt) { n += parse_packages(txt, i, all + n, MAXPKG - n); free(txt); }
     }
     pthread_mutex_lock(&g_mu); memcpy(g_pkg, all, n * sizeof *all); g_npkg = n; memcpy(g_src, srcs, sizeof srcs); g_nsrc = ns; pthread_mutex_unlock(&g_mu);
-    mkdir(ICONS, 0777);
-    for (int i = 0; i < n; i++) {   // the icons not cached yet (one per version)
+    mkdir(CACHE, 0777); mkdir(ICONS, 0777);
+    for (int i = 0; i < n; i++) {   // the icons not cached yet (by hash: fetched once, until the repo's IconSHA256 changes)
         char ip[128], url[400]; struct stat st; uint8_t *b; size_t len;
         if (!all[i].icon[0]) continue;
-        snprintf(ip, sizeof ip, ICONS "/%s_%s.bc7", all[i].slug, all[i].version); if (!stat(ip, &st)) continue;
+        icon_cached(&all[i], ip, sizeof ip); if (!stat(ip, &st)) continue;
         snprintf(url, sizeof url, "%s%s", srcs[all[i].src].url, all[i].icon);
-        if (!net_get(url, &b, &len, ICON_SIZE, NULL)) { if (len == ICON_SIZE) put(ip, b, len); free(b); }
+        if (!net_get(url, &b, &len, ICON_SIZE, NULL)) {
+            char h[65] = ""; struct sha256 s; sha256_init(&s); sha256_update(&s, b, len); sha256_hex(&s, h);
+            if (len == ICON_SIZE && (!all[i].iconsha[0] || !strcasecmp(h, all[i].iconsha))) put(ip, b, len);
+            else phone_log("icon %s: %zu bytes, sha256 %s (expected %s)", url, len, h, all[i].iconsha);
+            free(b); }
+    }
+    if (n) {   // the cached icons no listed app shows any more (an older version's, a source removed)
+        DIR *d = opendir(ICONS); struct dirent *e; char ip[128], want[128];
+        while (d && (e = readdir(d))) { if (e->d_name[0] == '.') continue; snprintf(ip, sizeof ip, ICONS "/%s", e->d_name); int used = 0;
+            for (int i = 0; i < n && !used; i++) if (all[i].icon[0]) { icon_cached(&all[i], want, sizeof want); used = !strcmp(want, ip); }
+            if (!used) unlink(ip); }
+        if (d) closedir(d);
     }
     g_dirty = 1;
     time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
@@ -225,7 +238,7 @@ static int install_one(const struct pkg *p) {   // 0: installed
     free(b);
     char jp[128]; write_appjson(p, dir, h, url);
     snprintf(jp, sizeof jp, "%s/disabled", dir); unlink(jp);
-    { char ip[128]; snprintf(ip, sizeof ip, ICONS "/%s_%s.bc7", p->slug, p->version); size_t il = 0; uint8_t *ib = (uint8_t *)fb_slurp(ip, ICON_SIZE, &il);
+    { char ip[128]; icon_cached(p, ip, sizeof ip); size_t il = 0; uint8_t *ib = (uint8_t *)fb_slurp(ip, ICON_SIZE, &il);
       snprintf(jp, sizeof jp, "%s/icon.bc7", dir); if (ib && il == ICON_SIZE) put(jp, ib, il); free(ib); }
     phone_log("installed %s %s (%zu bytes, sha256 %s)", p->slug, p->version, len, h);
     if (!strcmp(p->kind, "host")) {   // phoned itself: the running one hands over to it once the game isn't running (host.c host_tick)
@@ -569,7 +582,7 @@ static void render_list(void) {
             else for (int x = 0; x < g_ninst; x++) if (&g_inst[x] != in && has_dep(deps, g_inst[x].slug)) sz += g_inst[x].size;
             if (!strcmp(p ? p->kind : "", "payload") || (in && in->payload)) copy(r2, sizeof r2, "Payload"); else if (!sz) r2[0] = 0; else kb(r2, sizeof r2, sz);
             if (g_page == 2) { snprintf(icon[i], sizeof icon[i], FB_APPS "/%s/icon.bc7", in->slug); struct stat ist; if (stat(icon[i], &ist) && p) icon[i][0] = 0; }
-            if (!icon[i][0] && p) snprintf(icon[i], sizeof icon[i], ICONS "/%s_%s.bc7", p->slug, p->version);
+            if (!icon[i][0] && p) icon_cached(p, icon[i], sizeof icon[i]);
         } else if (!i && !total) copy(l1, sizeof l1, g_page == 1 ? (g_busy ? "Looking for apps\xe2\x80\xa6" : "No apps yet") : g_page == 2 ? "No apps installed yet" : "No sources");
         if (g_rowpkg[i] >= 0) filled = i + 1;
         // each line as wide as its column leaves: the right column's text (and a gap) on the first two
@@ -679,7 +692,7 @@ static void render_details(void) {
     text_if_changed(1, inc[0] ? inc : DIM "None~s~"); text_if_changed(5, sub[0] ? sub : " ");
     char ip[128] = ""; struct stat ist;
     if (in) { snprintf(ip, sizeof ip, FB_APPS "/%s/icon.bc7", in->slug); if (stat(ip, &ist)) ip[0] = 0; }
-    if (!ip[0] && p) snprintf(ip, sizeof ip, ICONS "/%s_%s.bc7", p->slug, p->version);
+    if (!ip[0] && p) icon_cached(p, ip, sizeof ip);
     picture_if_changed(PIC_DETAIL, ROWS, ip);
 }
 static void render(void) {

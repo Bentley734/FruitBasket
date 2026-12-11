@@ -5,7 +5,7 @@ to a FruitBasket repo, and each mirror's latest GitHub release (a payload: an EL
 A repo is a folder served over HTTPS (e.g. a public GitHub repo: its source URL is the repo's page, github.com/<user>/<repo>):
   Release                          Label: the source's name (Origin, Description)
   Packages                         one stanza per app, a blank line between: Package (slug), Name, Version, Date,
-                                   Description, Changes, Filename, Size, SHA256, Icon (if the app has one),
+                                   Description, Changes, Filename, Size, SHA256, Icon + IconSHA256 (if the app has one),
                                    Depends (packages installed first), Kind (payload: no phone app; else an app),
                                    Start (payload: now = at install, boot = loaded before the game: from the next
                                    boot / phoned run on, game = with each game session), Stop (payload: clean = it stops
@@ -15,7 +15,8 @@ A repo is a folder served over HTTPS (e.g. a public GitHub repo: its source URL 
                                    "name <process>", "udp <port>" / "tcp <port>" (its single-instance port), "lock <pid file>",
                                    ";" between). Kind host: phoned itself (repo/phoned.json), installed to apps/phoned
   apps/<slug>/<slug>_<version>_<sha8>.elf
-  apps/<slug>/icon.bc7             the app's icon for FruitBasket's lists: 128 x 128 BC7 in the game's texture layout (16384 bytes)
+  apps/<slug>/icon_<sha12>.bc7     the app's icon for FruitBasket's lists: 128 x 128 BC7 in the game's texture layout (16384 bytes);
+                                   named by its hash, so FruitBasket keeps it (cache/icons/<sha256>.bc7) until IconSHA256 changes
 Date is set when a version first enters the repo. Older builds' files are removed, but for the one before (lists
 fetched before a push still name it).
 mirrors.json: [{"slug", "name", "github": "owner/repo", "asset": "file.elf", "description", "start": "now" | "boot" | "game", "stop"?: "clean" | "kill", "running"?}]:
@@ -87,12 +88,16 @@ def main():
         elf = [e for e in glob.glob(os.path.join(a, 'build', '*.elf')) if not os.path.basename(e).startswith('install-')]
         assert len(elf) == 1, (a, elf)
         slug, ver = j['slug'], j['version']
-        icon, ib = 'apps/%s/icon.bc7' % slug, os.path.join(a, 'build', 'icon.bc7')
+        ib = os.path.join(a, 'build', 'icon.bc7'); icon = ih = ''
         os.makedirs(os.path.join(repo, 'apps', slug), exist_ok=True)
-        if os.path.exists(ib): shutil.copyfile(ib, os.path.join(repo, icon))
-        else: icon = ''
+        if os.path.exists(ib):   # named by its hash: a file name never changes content, so clients (and caches) keep it until IconSHA256 changes
+            ic = open(ib, 'rb').read(); ih = hashlib.sha256(ic).hexdigest(); icon = 'apps/%s/icon_%s.bc7' % (slug, ih[:12])
+            keep = os.path.join(repo, pk.get(slug, {}).get('Icon') or '-')   # the one before: lists fetched before this push still name it
+            for old in glob.glob(os.path.join(repo, 'apps', slug, 'icon*.bc7')):
+                if old not in (os.path.join(repo, icon), keep): os.remove(old)
+            open(os.path.join(repo, icon), 'wb').write(ic)
         put(repo, pk, slug, ver, open(elf[0], 'rb').read(), {'Name': j['name'], 'Description': j.get('description', ''), 'Changes': j.get('changes', ''),
-                                                             'Icon': icon, 'Depends': ', '.join(j.get('depends', []))})
+                                                             'Icon': icon, 'IconSHA256': ih, 'Depends': ', '.join(j.get('depends', []))})
     for m in mirrors: mirror(repo, pk, m)
     with open(pf, 'w') as f:
         for d in sorted(pk.values(), key=lambda d: d['Package']):

@@ -10,6 +10,7 @@
 - update texts in FruitBasket say when stuff takes over vs. needs a restart
 
 **Apps / SDK**
+- the credits logos (X, Instagram, YouTube, Ko-fi, GitHub) ship with the SDK now
 - `phone_page(n)`: apps can switch their own page
 - up to 96 events (was 32)
 - 16 pages for single-screen apps (was 8), page bindings past 32 spread over a second value
@@ -21,6 +22,7 @@
 **FruitBasket app**
 - Installed shows every app on the phone, incl. ones sent straight to the console (`make send`, test builds). They act like any other installed app, Uninstall stops + removes them
 - FruityFish radio is now FruityMusic radio (same package, updates in place)
+- app icons cached by hash: fetched once, only again when the icon actually changes. Old ones get cleaned up
 
 **Fixes**
 - page-bounded host memory copies, skip empty startup grid (#1, thanks Bentley734)
