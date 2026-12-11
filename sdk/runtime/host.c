@@ -1623,6 +1623,7 @@ int main(void) {
             continue;
         }
         if (state >= 3) continue;   // 3: fill failed after install. 4: refused before install, leave hooks alone.
+        if (phone_trigger("areafull")) { apps_unplace(); g_abump = TOTAL + APPAREA - 64; g_tab3 = -2; L("areafull (test): the app area counts as full"); }   // the next screen shown moves to a new buffer
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
         wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); nc_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);
