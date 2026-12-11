@@ -6,6 +6,7 @@
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/stat.h>
 
 // versions: dotted numbers ("0.10" > "0.9"); other characters compare as text
 static int fb_vercmp(const char *a, const char *b) {
@@ -111,6 +112,14 @@ static int fb_kill(const char *spec) {
         free(b);
     }
     return n;
+}
+
+// <dir>/started: "<mtime> <size> <sha256>" of the payload ELF last sent from dir (phoned, or the store's install): phoned
+// sees app.elf change under the running copy and restarts it (host.c payload_update)
+static void fb_started_put(const char *dir, const char *elf, const char *sha) {
+    struct stat st; char p[256], t[128]; if (stat(elf, &st)) return;
+    int n = snprintf(t, sizeof t, "%lld %lld %s\n", (long long)st.st_mtime, (long long)st.st_size, sha && *sha ? sha : "-");
+    snprintf(p, sizeof p, "%s/started", dir); fb_put(p, t, (size_t)n);
 }
 
 // Build stamps: two builds of the same version (every release is 0.1) told apart. A build made with -DFB_STAMP=

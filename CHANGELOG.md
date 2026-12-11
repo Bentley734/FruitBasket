@@ -8,6 +8,7 @@
 - FruitBasket updates itself once you leave it
 - first update from 0.1 still needs one game restart (0.1 doesn't have the springboards yet, and phoned's hooks moved)
 - update texts in FruitBasket say when stuff takes over vs. needs a restart
+- payloads update too: drop in a new app.elf (store or FTP) and phoned swaps the running copy once the game closes, no reboot
 
 **Apps / SDK**
 - the credits logos (X, Instagram, YouTube, Ko-fi, GitHub) ship with the SDK now

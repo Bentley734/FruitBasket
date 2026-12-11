@@ -46,7 +46,7 @@
 #define BODY_W   784                    // W - 2 * pt(15)
 #define BODY_LINES 10                   // BODY_LINES
 
-struct pkg { char slug[24], name[48], version[16], date[16], desc[96], changes[128], file[160], sha[65], icon[160], iconsha[65], kind[12], depends[96], start[8], stop[8], restart[12], running[128]; uint32_t size; int src; };   // kind: "payload" or an app
+struct pkg { char slug[24], name[48], version[16], date[16], desc[96], changes[128], file[160], sha[65], icon[160], iconsha[65], kind[12], depends[96], start[8], stop[8], restart[12], running[128], update[12]; uint32_t size; int src; };   // kind: "payload" or an app
 static void icon_cached(const struct pkg *p, char *o, size_t n) {   // where a package's icon is cached
     if (p->iconsha[0]) snprintf(o, n, ICONS "/%.64s.bc7", p->iconsha); else snprintf(o, n, ICONS "/%s_%s.bc7", p->slug, p->version); }
 struct src { char url[200], shown[200], name[48]; int err; };   // url: what is fetched; shown: as written
@@ -119,7 +119,7 @@ static int parse_packages(char *text, int src, struct pkg *out, int max) {
                    field(line, "Filename", p.file, sizeof p.file) || field(line, "SHA256", p.sha, sizeof p.sha) ||
                    field(line, "Icon", p.icon, sizeof p.icon) || field(line, "IconSHA256", p.iconsha, sizeof p.iconsha) || field(line, "Kind", p.kind, sizeof p.kind) ||
                    field(line, "Depends", p.depends, sizeof p.depends) || field(line, "Start", p.start, sizeof p.start) || field(line, "Stop", p.stop, sizeof p.stop) || field(line, "Restart", p.restart, sizeof p.restart) ||
-                   field(line, "Running", p.running, sizeof p.running)) {}
+                   field(line, "Running", p.running, sizeof p.running) || field(line, "Update", p.update, sizeof p.update)) {}
         else if (field(line, "Size", num, sizeof num)) p.size = (uint32_t)strtoul(num, NULL, 10);
         if (nl) *nl = '\n';
         line = nl ? nl + 1 : NULL;
@@ -217,6 +217,7 @@ static void write_appjson(const struct pkg *p, const char *dir, const char *h, c
     if (f) { fputs("{\n", f); json_put(f, "name", p->name, 0); json_put(f, "slug", p->slug, 0); json_put(f, "version", p->version, 0);
              json_put(f, "description", p->desc, 0); if (p->kind[0]) json_put(f, "kind", p->kind, 0);
              if (p->start[0]) json_put(f, "start", p->start, 0); if (p->stop[0]) json_put(f, "stop", p->stop, 0); if (p->restart[0]) json_put(f, "restart", p->restart, 0); if (p->running[0]) json_put(f, "running", p->running, 0); if (p->depends[0]) json_put(f, "depends", p->depends, 0);
+             if (p->update[0]) json_put(f, "update", p->update, 0);
              json_put(f, "sha256", h, 0); json_put(f, "source", url, 1); fputs("}\n", f); fclose(f); rename(jt, jp); }
 }
 static int install_one(const struct pkg *p) {   // 0: installed
@@ -247,8 +248,9 @@ static int install_one(const struct pkg *p) {   // 0: installed
     }
     if (!strcmp(p->kind, "payload")) {   // phoned starts it once a boot (<dir>/booted); "boot": not mid-game, from the next boot on
         // (already running - sent by hand, or by an older install: only the package is new; launch() is 0 when sent)
-        if (fb_running(p->running)) { status("%s %s installed \xc2\xb7 already running", p->name, p->version); return 0; }
-        if (strcmp(p->start, "boot") && !launch(path)) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(jp, sizeof jp, "%s/booted", dir); put(jp, t, (size_t)n); }
+        // (phoned sees app.elf changed under the running copy: it restarts it once the game isn't running - host.c payload_update)
+        if (fb_running(p->running)) { status("%s %s installed \xc2\xb7 %s", p->name, p->version, p->stop[0] || p->update[0] ? "it restarts when the game closes" : "starts after a restart"); return 0; }
+        if (strcmp(p->start, "boot") && !launch(path)) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(jp, sizeof jp, "%s/booted", dir); put(jp, t, (size_t)n); fb_started_put(dir, path, h); }
         return 0;
     }
     if (!strcmp(p->slug, APP_SLUG)) {   // itself: phoned starts the new build when the game closes or restarts (host.c pending_apply)

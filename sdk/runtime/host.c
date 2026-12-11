@@ -1502,7 +1502,7 @@ static void on_event(uint32_t e4[4]) {
 #define LOADER_PORT 9021
 #define LAUNCH_TRIES 3
 #define LAUNCH_GAP 20.0       // seconds between launches of one app (it registers within ~1 s of starting)
-static struct launch { char slug[24]; int tries, stopped, want, parked; double last, wantt; pid_t game; } g_ln[32];   // parked: a boot payload waiting for the game to close   // want: switched on (<dir>/start)
+static struct launch { char slug[24]; int tries, stopped, want, parked, upd; double last, wantt, updt; pid_t game; long long cm, cs; int cres; char was[65], now[65]; } g_ln[32];   // upd: payload_update's state; cm/cs/cres: the app.elf last checked (mtime, size) and the answer   // parked: a boot payload waiting for the game to close   // want: switched on (<dir>/start)
 static struct launch *launch_get(const char *slug) {
     for (int i = 0; i < 32; i++) if (g_ln[i].slug[0] && !strncmp(g_ln[i].slug, slug, 24)) return &g_ln[i];
     for (int i = 0; i < 32; i++) if (!g_ln[i].slug[0]) { strncpy(g_ln[i].slug, slug, 23); return &g_ln[i]; }
@@ -1581,18 +1581,82 @@ static void guard_tick(double t) {
 // resident before the game starts); "game" - once for each game session (a radio that attaches to one game process;
 // it keeps a single instance itself); else once a boot, whenever. <dir>/booted holds the boot time it was started in
 // (phoned itself is re-sent often).
+// An update: a payload's app.elf changed while its old copy runs (a store install, a copy over FTP). Only while the game
+// isn't running, the old copy is replaced: app.json "update": "takeover" - the new build is just sent (it retires the old
+// one itself: ps5-mvfg's launcher, whose armed launch injector must not be killed); else "stop": "kill" ends it by its
+// running name, "clean" asks it through <dir>/stop; once it's gone the new one is sent ("game": with the next game).
+// No "stop" or "update": it can't be replaced, it starts after a restart. <dir>/started (fbutil.h fb_started_put) holds
+// the file last sent; with none (an older phoned, or sent by hand), an app.elf newer than <dir>/booted counts as changed.
+#define UPD_WAIT 20.0   // seconds for the old copy to end
+enum { UPD_NONE, UPD_ENDING, UPD_GAME, UPD_STUCK, UPD_NEVER };
+static int file_sha(const char *path, char h[65]) {
+    FILE *f = fopen(path, "rb"); if (!f) return -1;
+    struct sha256 s; sha256_init(&s); static unsigned char b[1 << 16]; size_t n;
+    while ((n = fread(b, 1, sizeof b, f)) > 0) sha256_update(&s, b, n);
+    fclose(f); sha256_hex(&s, h); return 0;
+}
+static void payload_started(const char *slug, const char *elf) {   // after a send: its <dir>/started
+    char d[160], h[65] = ""; snprintf(d, sizeof d, FB_APPS "/%s", slug); file_sha(elf, h); fb_started_put(d, elf, h);
+}
+static int payload_changed(const char *slug, const char *elf, struct launch *l) {   // 1: app.elf isn't the file last sent (l->was, l->now: their shas)
+    struct stat st; char p[256]; if (stat(elf, &st)) return 0;
+    if (st.st_mtime == l->cm && st.st_size == l->cs) return l->cres;   // (checked before: not hashed again)
+    l->cm = st.st_mtime; l->cs = st.st_size; l->cres = 0;
+    snprintf(p, sizeof p, FB_APPS "/%s/started", slug); char *b = fb_slurp(p, 160, NULL);
+    if (b) {
+        long long m = 0, z = 0; char was[65] = ""; sscanf(b, "%lld %lld %64s", &m, &z, was); free(b);
+        if (m == st.st_mtime && z == st.st_size) return 0;
+        if (file_sha(elf, l->now)) return 0;
+        if (!strcmp(was, l->now)) { payload_started(slug, elf); return 0; }   // (touched, not changed)
+        snprintf(l->was, sizeof l->was, "%s", was);
+    } else {
+        struct stat bs; snprintf(p, sizeof p, FB_APPS "/%s/booted", slug);
+        if (stat(p, &bs) || st.st_mtime <= bs.st_mtime + 2) return 0;
+        snprintf(l->was, sizeof l->was, "?"); file_sha(elf, l->now);
+    }
+    return l->cres = 1;
+}
+// 1: handled (the caller sends nothing now); 0: carry on as usual
+static int payload_update(const char *slug, const char *elf, const char *start, const char *stop, const char *upd, const char *run, int busy, struct launch *l) {
+    char p[256];
+    if (l->upd == UPD_ENDING) {
+        if (busy) {
+            if (phone_now() - l->updt < UPD_WAIT) return 1;
+            L("payload %s: the old copy didn't end in %.0f s: the new build starts after a restart", slug, UPD_WAIT); l->upd = UPD_STUCK; return 1;
+        }
+        snprintf(p, sizeof p, FB_APPS "/%s/stop", slug); unlink(p);
+        l->upd = UPD_NONE;
+        if (!strcmp(start, "game")) { L("payload %s: the old copy ended: the new build starts with the next game", slug); l->game = 0; return 1; }
+        int r = elf_send(elf); L("payload %s: %s (sha %.8s -> %.8s)", slug, r ? "update: launch failed" : "updated, restarted", l->was, l->now);
+        if (!r) { payload_started(slug, elf); char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(p, sizeof p, FB_APPS "/%s/booted", slug); fb_put(p, t, (size_t)n); }
+        l->tries = 1; l->cm = 0; return 1;
+    }
+    if (!busy || l->upd == UPD_STUCK || l->upd == UPD_NEVER || !payload_changed(slug, elf, l)) return 0;
+    int take = !strcmp(upd, "takeover"), kill_ = !strcmp(stop, "kill"), clean = !strcmp(stop, "clean");
+    if (!take && !kill_ && !clean) { L("payload %s: a new build is installed (sha %.8s -> %.8s); it can't be stopped (no \"stop\" in app.json): it starts after a restart", slug, l->was, l->now); l->upd = UPD_NEVER; return 0; }
+    if (g_pid > 0) { if (l->upd != UPD_GAME) L("payload %s: a new build is installed (sha %.8s -> %.8s): it replaces the running one once the game closes", slug, l->was, l->now); l->upd = UPD_GAME; return 0; }
+    if (take) {
+        int r = elf_send(elf); L("payload %s: %s (sha %.8s -> %.8s): the new build takes over from the old one", slug, r ? "update: launch failed" : "updated", l->was, l->now);
+        if (!r) { payload_started(slug, elf); char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(p, sizeof p, FB_APPS "/%s/booted", slug); fb_put(p, t, (size_t)n); }
+        l->upd = r ? UPD_STUCK : UPD_NONE; l->tries = 1; l->cm = 0; return 1;
+    }
+    if (kill_) { int n = fb_kill(run); L("payload %s: a new build is installed (sha %.8s -> %.8s): ended the old copy (%d process%s)", slug, l->was, l->now, n, n == 1 ? "" : "es"); }
+    else { snprintf(p, sizeof p, FB_APPS "/%s/stop", slug); FILE *f = fopen(p, "w"); if (f) fclose(f); L("payload %s: a new build is installed (sha %.8s -> %.8s): asked the old copy to stop", slug, l->was, l->now); }
+    l->upd = UPD_ENDING; l->updt = phone_now(); return 1;
+}
 static int payload_once(const char *slug, const char *elf, struct launch *l) {
-    char p[256], kind[16] = "", start[8] = "", run[256] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
+    char p[256], kind[16] = "", start[8] = "", run[256] = "", stop[8] = "", upd[12] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
     char *j = fb_slurp(p, 8192, NULL); fb_json_str(j, "kind", kind, sizeof kind); fb_json_str(j, "start", start, sizeof start);
-    fb_json_str(j, "running", run, sizeof run); free(j);
+    fb_json_str(j, "running", run, sizeof run); fb_json_str(j, "stop", stop, sizeof stop); fb_json_str(j, "update", upd, sizeof upd); free(j);
     if (strcmp(kind, "payload")) return 0;
     // (switched on while the copy switched off still exits: its check still finds it - tried again for 20 s)
     int busy = fb_running(run), wait = busy && l->want && phone_now() - l->wantt < 20;
+    if (!wait && payload_update(slug, elf, start, stop, upd, run, busy, l)) return 1;
     if (!strcmp(start, "game")) {
         if (g_pid <= 0 || l->game == g_pid || g_guard || wait) return 1;
         l->game = g_pid; l->want = 0;
         if (busy) { L("payload %s: already running (%s): not sent again", slug, run); return 1; }
-        int r = elf_send(elf); L("payload %s: %s for game %d", slug, r ? "launch failed" : "started", (int)g_pid); return 1;
+        int r = elf_send(elf); L("payload %s: %s for game %d", slug, r ? "launch failed" : "started", (int)g_pid); if (!r) payload_started(slug, elf); return 1;
     }
     if (wait || (l->tries && !l->want)) return 1;
     if (!strcmp(start, "boot") && g_pid > 0) { if (!l->parked) L("payload %s: the game is running, starts once it closes", slug); l->parked = 1; return 1; }   // (before the next game: not mid-game)
@@ -1603,7 +1667,7 @@ static int payload_once(const char *slug, const char *elf, struct launch *l) {
     l->want = 0;
     if (busy) { L("payload %s: already running (%s): not sent again", slug, run); return 1; }   // (sent by hand, or before this phoned)
     int r = elf_send(elf); L("payload %s: %s", slug, r ? "launch failed" : "started (once a boot)");
-    if (!r) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", now); fb_put(p, t, (size_t)n); }
+    if (!r) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", now); fb_put(p, t, (size_t)n); payload_started(slug, elf); }
     return 1;
 }
 static void apps_launch(double t) {

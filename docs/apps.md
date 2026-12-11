@@ -226,6 +226,7 @@ it in `depends`; FruitBasket shows it under the app's Includes, with an on/off s
 |---|---|
 | `start` | `boot`: before the game (from the next boot); `game`: with each game session; else at install |
 | `stop` | `clean`: it watches `/data/fruitbasket/apps/<slug>/stop` and exits; `kill`: FruitBasket ends it by its `running` name (off, uninstall); else it runs until a restart |
+| `update` | `takeover`: a new build sent while the old one runs replaces it itself (phoned just sends it); else when `app.elf` changes under a running copy, phoned ends the old one per `stop` once the game is closed and sends the new one (no `stop`: it starts after a restart) |
 | `running` | How to tell it already runs, so it is never sent twice (sent by hand, or before FruitBasket): `name <process>` (a payload that names its thread), `udp <port>` / `tcp <port>` (its single-instance port on 127.0.0.1, tested by binding), `lock <file>` (`<pid> [<start µs>]`). `;` between; any one is enough |
 
 Give a payload a single-instance check of its own and declare it in `running`.
