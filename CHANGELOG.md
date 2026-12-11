@@ -11,6 +11,8 @@
 
 ### Changed
 - FruityMusic comes from its GitHub release instead of a local build
+- Needs screen lists only what's missing
+- phoned update no longer needs a game restart
 
 ### Fixed
 - Closing an app no longer restores pictures onto textures the game reused ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
