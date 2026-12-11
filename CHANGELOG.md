@@ -4,6 +4,7 @@
 
 - **FruitBasket updates no longer need a game restart!**
 - Payloads that don't require a game restart can now update while you play. If one needs the game closed, you get a PS5 notification
+- Mods restarted while you play should pick up where they left off
 - Fixed closing an app sometimes leaving the wrong pictures in the game ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
 - Fixed app pictures sometimes staying half-drawn
 - App pages now show when an app loads and when it updates

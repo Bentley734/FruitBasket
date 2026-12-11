@@ -99,7 +99,10 @@ int main(void) {
     CHECK(cp_write("ps.spawn", 0, img1, NULL, 8, &d) == PH_CODE_BUSY);                     /* its last write isn't known to the new one */
     CHECK(cp_write("ps.spawn", 0, img1, img2, 8, &d) == 0 && !memcmp(M(a), img1, 8));      /* ... unless the app gives it */
     CHECK(cp_alloc("ps.guard", 120, 0, &d) == 0 && d == b && g_cpn == n);
+    CHECK(cp_alloc("takeover", 64, 0, &d) == 0 && g_cpn == n + 1);       /* saves before the data ledger is loaded */
+    g_cppid = g_dppid = -1; g_cpn = g_dpn = 0; g_dpbase = 0;            /* another takeover: read back what was saved */
     CHECK(dp_alloc("ps.refs", 0x20, &z) == 0 && z == y && g_ncalls == 1);
+    CHECK(cp_alloc("takeover", 64, 0, &c) == 0 && c == d && g_cpn == n + 1);
     CHECK(dp_alloc("ps.flags", 0x18, &z) == 0 && z == HEAP + 0x190);
     g_pid = 6; g_nc_ok = 0;                                            /* a new game, its hook not running yet */
     CHECK(cp_write("ps.guard", 0, img1, NULL, 8, &d) == PH_CODE_NOBLOCK);                  /* the old game's block: not this game's */
