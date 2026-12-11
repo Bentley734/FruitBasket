@@ -1186,7 +1186,10 @@ static void grid_focus(const uint32_t e4[4]) {   // home grid focus: one of ours
     g_page = 0; g_inapp = 0; g_onpage = 0; g_lastgrid = e4[2];
     int k = -1; for (int i = 0; i < PH_MAXAPPS; i++) if (A[i].used && A[i].ready && A[i].id == e4[2]) k = i;
     if (e4[2] == CARD_FOCUS_HASH) L("card focused");
+    int gone = k < 0 && e4[2] >= 0x1000 && e4[2] < 0x1000 + NGLYPHS * 0x40u;   // one of our ids with no app: a tile the open
+    if (gone) L("grid focus %08x: a removed app's tile (the open home screen keeps it until the phone opens again)", e4[2]);   // list still shows
     if (k >= 0) g_focus = 1;            // a custom app: Cross opens it
+    else if (gone) { g_focus = 0; screen_switch(-1); }   // (not the card app's screen: Cross on it opened FruityFish)
     else if (g_card >= 0) { g_focus = 2; k = g_card; }   // a game app or the card: the card app is the one Triangle/Cross on the card opens
     else g_focus = 0;
     set_int(3, g_focus);
