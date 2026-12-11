@@ -24,7 +24,7 @@ fetched before a push still name it).
 mirrors.json: [{"slug", "name", "github": "owner/repo", "asset": "file.elf", "description", "start": "now" | "boot" | "game", "stop"?: "clean" | "kill", "running"?, "update"?: "takeover" | "live"}]:
   a payload from the repo's latest GitHub release; {"slug", "github", "app": "x.elf"}: a phone app from it (the release
   also carries its app.json and, if it has one, icon.bc7; name, version, description, changes and depends come from app.json).
-  {"slug", "github", "install": "install-x.elf"}: a phone app from just its SDK installer (ELF, app.json and optional icon).
+  {"slug", "github", "install": "install-x.elf"}: an app or payload from its SDK installer (ELF, app.json and optional icon).
   Add "file": "~/path/install-x.elf" to an install entry to read a local build instead, without GitHub.
 local.json (same list, git-ignored): {"slug", "name", "file": "~/path/x.elf", ...} - a payload built on this machine (version: its date).
 the release's tag (its last "-" part, a leading v dropped) is the version, its title the changes. GITHUB_TOKEN, if set, is
@@ -160,8 +160,17 @@ def install(repo, pk, m, b):
     parts = extract_installer(b)
     j = json.loads(parts['APP_JSON'])
     if j['slug'] != m['slug']: raise ValueError('%s: app.json says %s' % (m['slug'], j['slug']))
+    if j.get('kind', '') not in ('', 'payload'): raise ValueError('unsupported installer package kind')
     prev = pk.get(m['slug'], {})
     here = prev.get('Version') == j['version'] and os.path.exists(os.path.join(repo, prev.get('Filename', '-')))
+    if j.get('kind') == 'payload':
+        fields = {'Name': j['name'], 'Description': j.get('description', ''), 'Changes': j.get('changes', ''),
+                  'Kind': 'payload', 'Start': j.get('start', 'now'), 'Stop': j.get('stop', ''),
+                  'Restart': j.get('restart', ''), 'Running': j.get('running', ''), 'Update': j.get('update', ''),
+                  'Homepage': j.get('homepage', ''), 'Depends': ', '.join(j.get('depends', []))}
+        if here:
+            prev.update(fields); print('%-12s %-8s (latest release, already here)' % (m['slug'], j['version'])); return
+        return put(repo, pk, j['slug'], j['version'], parts['APP_ELF'], fields)
     return app(repo, pk, j, None if here else parts['APP_ELF'], parts.get('APP_ICON'))
 
 def mirror(repo, pk, m):

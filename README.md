@@ -57,7 +57,7 @@ installs offline, and the store reads your app from it too. Then PR a line into 
 {"slug": "myapp", "github": "you/myapp", "install": "install-myapp.elf"}
 ```
 
-Payloads without a phone app use `"asset"` instead. More in [docs/apps.md](docs/apps.md#payloads-in-a-repo).
+Payloads without a phone app can ship an installer too, with [`sdk/payload.mk`](docs/apps.md#payloads-in-a-repo).
 
 ## Credits
 

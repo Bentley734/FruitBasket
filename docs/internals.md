@@ -55,6 +55,13 @@ checksum mismatches and a non-ELF app. The mirror also checks `app.json`'s slug 
 detect corruption, not publisher identity. Installed file names, metadata and host protocol are unchanged; no console
 upgrade is needed for this packaging change. Icons use the existing `<app>/icon.bc7` path used by store installs.
 
+Payload installers use the same version 1 parts: type 1 is the payload ELF, type 2 its `app.json` with `kind: "payload"`.
+`sdk/payload.mk` builds them with `APP_PAYLOAD` defined. The shared installer writes the existing files, but leaves
+launch and replacement to phoned's `payload_once` / `payload_update`, including its game guard and single-instance
+checks. It preserves on/off and launch history files. The `install` mirror dispatches on `kind`: absent means a phone
+app, `payload` publishes the payload metadata (`start`, `stop`, `running`, `update`, etc.); other kinds are rejected.
+No TOC version, host protocol, dependency handling or console layout change is needed.
+
 Requirements: the client registers the "Needs" screen (one page, built from `requires`) in place of the app's pages
 when `phone_require()` reports one missing for 3 s, under a new token; the host drops the old registration.
 

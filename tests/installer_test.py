@@ -99,6 +99,59 @@ class InstallerTest(unittest.TestCase):
             self.assertEqual(pk['test']['Kind'], 'payload')
             self.assertEqual(pk['test']['SHA256'], hashlib.sha256(self.parts['APP_ELF']).hexdigest())
 
+    def test_payload_installer_parity(self):
+        j = {'slug': 'test', 'name': 'Test Payload', 'version': '0.1', 'kind': 'payload',
+             'description': 'radio', 'changes': 'Test 0.1', 'start': 'game', 'stop': 'clean',
+             'running': 'udp 9118', 'update': 'live', 'homepage': 'https://github.com/you/test'}
+        parts = {'APP_ELF': self.parts['APP_ELF'], 'APP_JSON': json.dumps(j).encode()}
+        data = elf(repo.pack_installer(parts)[0])
+        release = json.dumps({'tag_name': 'v0.1', 'name': j['changes'], 'assets': [
+            {'name': 'test.elf', 'browser_download_url': 'https://assets/test.elf'},
+            {'name': 'install-test.elf', 'browser_download_url': 'https://assets/install-test.elf'}]}).encode()
+        def fetch(url, accept=None):
+            if url.startswith('https://api.github.com/'): return release
+            return data if url.endswith('/install-test.elf') else parts['APP_ELF']
+        with tempfile.TemporaryDirectory() as root, patch.object(repo, 'fetch', side_effect=fetch):
+            old, new = {}, {}
+            repo.mirror(root + '/old', old, dict(j, github='you/test', asset='test.elf'))
+            repo.mirror(root + '/new', new, {'slug': 'test', 'github': 'you/test', 'install': 'install-test.elf'})
+            self.assertEqual({k: v for k, v in new['test'].items() if v}, old['test'])
+            # Same-version refresh updates launch metadata without replacing the already-published ELF.
+            j['start'] = 'boot'; parts['APP_JSON'] = json.dumps(j).encode(); parts['APP_ELF'] += b'new build'
+            original = new['test']['SHA256']
+            repo.install(root + '/new', new, {'slug': 'test'}, elf(repo.pack_installer(parts)[0]))
+            self.assertEqual(new['test']['Start'], 'boot'); self.assertEqual(new['test']['SHA256'], original)
+
+    def test_payload_installer_writes_without_launching(self):
+        sdk = pathlib.Path(repo.__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as root:
+            p = pathlib.Path(root); dest = p / 'data'
+            j = {'slug': 'radio', 'name': 'Radio', 'version': '0.1', 'kind': 'payload',
+                 'start': 'game', 'stop': 'clean', 'running': 'udp 9118', 'update': 'live'}
+            (p / 'app.json').write_text(json.dumps(j))
+            (p / 'app.elf').write_bytes(self.parts['APP_ELF'])
+            subprocess.run([sys.executable, str(sdk / 'tools/payload.py'), str(p / 'app_gen.h'), str(p / 'app.json')], check=True)
+            subprocess.run([sys.executable, str(sdk / 'tools/embed.py'), '--installer', str(p / 'install_gen.h'),
+                            'APP_ELF=' + str(p / 'app.elf'), 'APP_JSON=' + str(p / 'app.json')], check=True)
+            (p / 'notify.c').write_text('int sceNotificationSend(int u, int l, const char *p) { return 0; }\n')
+            # Any loader connection would fail linking: no forbidden_socket implementation exists.
+            subprocess.run(['cc', '-Dsocket=forbidden_socket', '-DFB_ROOT="' + str(dest) + '"',
+                            '-I' + str(p), '-I' + str(sdk / 'runtime'), str(sdk / 'runtime/install.c'),
+                            str(p / 'notify.c'), '-o', str(p / 'install')], check=True)
+            subprocess.run([str(p / 'install')], check=True)
+            installed = dest / 'apps/radio'
+            self.assertEqual((installed / 'app.elf').read_bytes(), self.parts['APP_ELF'])
+            self.assertEqual((installed / 'app.json').read_bytes(), (p / 'app.json').read_bytes())
+            for name in ('disabled', 'stop', 'started', 'booted'): (installed / name).write_text('keep')
+            subprocess.run([str(p / 'install')], check=True)
+            for name in ('disabled', 'stop', 'started', 'booted'): self.assertEqual((installed / name).read_text(), 'keep')
+
+    def test_unknown_package_kind_rejected(self):
+        parts = dict(self.parts)
+        j = json.loads(parts['APP_JSON']); j['kind'] = 'host'; parts['APP_JSON'] = json.dumps(j).encode()
+        with tempfile.TemporaryDirectory() as root, self.assertRaisesRegex(ValueError, 'package kind'):
+            repo.install(root, {}, {'slug': 'test'}, elf(repo.pack_installer(parts)[0]))
+
     def test_standalone_store_workflow(self):
         # FruitBasket-repo's sparse checkout takes repo.py alone from sdk/tools.
         with tempfile.TemporaryDirectory() as root:

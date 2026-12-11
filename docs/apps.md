@@ -244,6 +244,27 @@ To test the installer mirror without GitHub, add `"file": "/path/to/build/instal
 in a scratch `mirrors.json`, then run `python3 sdk/tools/repo.py /path/to/scratch-repo --mirrors mirrors.json`.
 This reads that local installer and writes normal repo files; it does not send anything to a console.
 
+A non-phone payload can use the same `install` mirror entry. Put its `slug`, `name`, `version`, `kind: "payload"`
+and the fields below in a JSON file (plus optional `description`, `changes`, `homepage`, `restart`, `depends`).
+After the payload's own build rules, include:
+
+```make
+PAYLOAD_ELF := radio.elf
+PAYLOAD_JSON := radio.json
+include /path/to/FruitBasket/sdk/payload.mk
+```
+
+`make release` builds `build/install-radio.elf`, with the payload and that JSON in the same version 1 TOC.
+Publish just the installer. The mirror takes launch metadata from its JSON, not from `mirrors.json` or the release
+title. Keep the JSON version in step with the phone app and release tag.
+
+The payload installer needs FruitBasket running to start it. It writes `app.elf` and `app.json` into the payload's
+own folder, then leaves phoned to apply `start`, `stop`, `running` and `update`. It never sends the payload directly
+to the loader or changes its on/off state. Allow about 10 seconds for phoned to notice an install. Existing
+`disabled`, `stop`, `started` and `booted` files stay in place, so reinstalls keep the host's launch history.
+Phone installers still start their app immediately; they don't fetch dependencies offline. Send a separate payload
+installer for each dependency first, or install the phone app from the store, which installs `Depends` first.
+
 | Field | |
 |---|---|
 | `start` | `boot`: before the game (from the next boot); `game`: with each game session; else at install |
