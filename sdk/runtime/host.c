@@ -1222,7 +1222,8 @@ static void net_poll(double t) {
                 if (g_card == (int)(a - A)) card_update(); } break;
         case PH_PIC: pic_chunk(a, &m.p, n); break;
         case PH_PING: reply(a, &from, PH_ACK, a->slug, a->token); break;
-        case PH_BYE: app_drop((int)(a - A), "stopped"); break;
+        case PH_BYE: if (g_stage[a - A].used) { L("app %s: its old run stopped (the new one is coming in)", a->slug); break; }   // (shown until the new one replaces it)
+            app_drop((int)(a - A), "stopped"); break;
         }
     }
 }
