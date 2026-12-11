@@ -30,9 +30,30 @@ Autostart: 3 s after start, then every 2 s, phoned sends each `apps/*/app.elf` t
 loader on 127.0.0.1:9021. At most 3 launches per app, 20 s apart; the count resets after the app has run for 60 s. An
 app that sent BYE (stopped itself) is not restarted.
 
-Installer (`sdk/runtime/install.c`, `make release`, every app but FruitBasket): embeds `app.elf` and `app.json`, writes each to a temporary file
+Installer (`sdk/runtime/install.c`, `make release`, every app but FruitBasket): embeds `app.elf`, `app.json` and optional `icon.bc7`, writes each to a temporary file
 in the app's folder and renames it into place, then sends `app.elf` to the loader and shows a system toast. The old
 run of the app sees a new `owner` token and exits.
+
+The installer is also the store's release asset (`mirrors.json`'s `install` entry). `embed.py --installer` emits one
+read-only ELF section named `.fruitbasket`; `sdk/tools/repo.py` reads it using the ELF64 little-endian section
+table. A named section avoids scanning for a magic that could occur in app data, needs no post-link address patching,
+and stores each embedded file only once. Keep section headers and `.fruitbasket` when distributing the installer.
+Older installers without this section still run on consoles, but cannot use the `install` mirror path.
+
+Version 1 of the section (all integers little-endian, no padding):
+
+| Bytes | Meaning |
+|---|---|
+| 8 | Magic: `46 42 41 50 50 00 0d 0a` (`FBAPP\0\r\n`) |
+| 4 | Version: 1 |
+| 4 | Entry count: 2, or 3 with an icon |
+| 52 per entry | Part type (uint32: 1 app ELF, 2 app.json, 3 icon.bc7), offset (uint64, relative to section start), size (uint64), SHA-256 (32 raw bytes) |
+| remaining | Part bytes, each followed by a NUL excluded from its size and checksum |
+
+The reader rejects unsupported versions, duplicate/unknown/missing parts, out-of-bounds or overlapping ranges,
+checksum mismatches and a non-ELF app. The mirror also checks `app.json`'s slug before writing repo files. Checksums
+detect corruption, not publisher identity. Installed file names, metadata and host protocol are unchanged; no console
+upgrade is needed for this packaging change. Icons use the existing `<app>/icon.bc7` path used by store installs.
 
 Requirements: the client registers the "Needs" screen (one page, built from `requires`) in place of the app's pages
 when `phone_require()` reports one missing for 3 s, under a new token; the host drops the old registration.

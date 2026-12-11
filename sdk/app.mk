@@ -31,10 +31,10 @@ $(B)/$(APP).elf: app.c $(APP_SRCS) $(RT)/client.c $(RT)/phone.h $(RT)/proto.h $(
 $(B)/screen.h $(B)/app_gen.h $(B)/pictures.h $(B)/app.json &: layout.py $(LAYOUT_DEPS) $(RT)/proto.h
 	python3 layout.py $(B)
 
-# installer: the app's payload + app.json in one payload
+# installer: the app's payload + app.json + optional icon, also readable by repo.py
 release: $(B)/install-$(APP).elf
-$(B)/install_gen.h: $(B)/$(APP).elf $(B)/app.json
-	python3 $(SDK_DIR)/tools/embed.py $@ APP_ELF=$(B)/$(APP).elf APP_JSON=$(B)/app.json
+$(B)/install_gen.h: $(B)/$(APP).elf $(B)/app.json $(SDK_DIR)/tools/embed.py $(SDK_DIR)/tools/repo.py FORCE
+	python3 $(SDK_DIR)/tools/embed.py --installer $@ APP_ELF=$(B)/$(APP).elf APP_JSON=$(B)/app.json $(if $(wildcard $(B)/icon.bc7),APP_ICON=$(B)/icon.bc7)
 $(B)/install-$(APP).elf: $(RT)/install.c $(RT)/proto.h $(B)/app_gen.h $(B)/install_gen.h
 	$(CC) $(CFLAGS) -o $@ $(RT)/install.c -lSceNotification
 
@@ -47,4 +47,5 @@ send: $(B)/$(APP).elf
 clean:
 	rm -rf $(B)
 
-.PHONY: all release send clean
+FORCE:
+.PHONY: all release send clean FORCE

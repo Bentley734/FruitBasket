@@ -24,11 +24,80 @@ fetched before a push still name it).
 mirrors.json: [{"slug", "name", "github": "owner/repo", "asset": "file.elf", "description", "start": "now" | "boot" | "game", "stop"?: "clean" | "kill", "running"?, "update"?: "takeover" | "live"}]:
   a payload from the repo's latest GitHub release; {"slug", "github", "app": "x.elf"}: a phone app from it (the release
   also carries its app.json and, if it has one, icon.bc7; name, version, description, changes and depends come from app.json).
+  {"slug", "github", "install": "install-x.elf"}: a phone app from just its SDK installer (ELF, app.json and optional icon).
+  Add "file": "~/path/install-x.elf" to an install entry to read a local build instead, without GitHub.
 local.json (same list, git-ignored): {"slug", "name", "file": "~/path/x.elf", ...} - a payload built on this machine (version: its date).
 the release's tag (its last "-" part, a leading v dropped) is the version, its title the changes. GITHUB_TOKEN, if set, is
 sent to the GitHub API (its limit without one is 60 requests an hour per address).
 make repo runs this with every app; FruitBasket-repo's own workflow runs it with mirrors.json alone, on a schedule."""
-import datetime, glob, hashlib, json, os, re, shutil, sys, time, urllib.request
+import datetime, glob, hashlib, json, os, re, shutil, struct, sys, time, urllib.request
+
+# Installer section v1 (docs/internals.md). Shared with embed.py; keep repo.py standalone for store workflows.
+INSTALL_SECTION = b'.fruitbasket'
+INSTALL_MAGIC = b'FBAPP\0\r\n'
+INSTALL_HEADER = struct.Struct('<8sII')
+INSTALL_ENTRY = struct.Struct('<IQQ32s')
+INSTALL_PARTS = {1: 'APP_ELF', 2: 'APP_JSON', 3: 'APP_ICON'}
+
+def pack_installer(parts):
+    """Return section bytes and {C name: (offset, size)} for embed.py."""
+    offset = INSTALL_HEADER.size + INSTALL_ENTRY.size * len(parts)
+    entries, data, locations = [], [], {}
+    for kind, name in INSTALL_PARTS.items():
+        if name not in parts: continue
+        b = parts[name]
+        entries.append(INSTALL_ENTRY.pack(kind, offset, len(b), hashlib.sha256(b).digest()))
+        locations[name] = (offset, len(b))
+        data.append(b + b'\0'); offset += len(b) + 1
+    return INSTALL_HEADER.pack(INSTALL_MAGIC, 1, len(entries)) + b''.join(entries + data), locations
+
+def installer_section(elf):
+    """Find exactly one .fruitbasket section through the ELF section table."""
+    if len(elf) < 64 or elf[:7] != b'\x7fELF\x02\x01\x01':
+        raise ValueError('installer is not an ELF64 little-endian file')
+    shoff = struct.unpack_from('<Q', elf, 40)[0]
+    entsize, count, strings = struct.unpack_from('<HHH', elf, 58)
+    if entsize != 64 or not count or strings >= count or shoff < 64 or shoff + count * entsize > len(elf):
+        raise ValueError('invalid installer ELF section table')
+    headers = [struct.unpack_from('<IIQQQQIIQQ', elf, shoff + i * entsize) for i in range(count)]
+    def content(h):
+        offset, size = h[4:6]
+        if offset + size > len(elf): raise ValueError('installer ELF section out of bounds')
+        return elf[offset:offset + size]
+    if headers[strings][1] != 3: raise ValueError('invalid installer ELF section names')
+    names = content(headers[strings]); found = []
+    for h in headers:
+        end = names.find(b'\0', h[0])
+        if h[0] >= len(names) or end < 0: raise ValueError('invalid installer ELF section name')
+        if names[h[0]:end] == INSTALL_SECTION:
+            if h[1] != 1: raise ValueError('installer package is not a data section')
+            found.append(content(h))
+    if len(found) != 1: raise ValueError('expected one .fruitbasket installer section')
+    return found[0]
+
+def extract_installer(elf):
+    """Validate the TOC and every part; return {C name: original file bytes}."""
+    b = installer_section(elf)
+    if len(b) < INSTALL_HEADER.size: raise ValueError('truncated installer TOC')
+    magic, version, count = INSTALL_HEADER.unpack_from(b)
+    if magic != INSTALL_MAGIC or version != 1 or count not in (2, 3):
+        raise ValueError('unsupported installer TOC magic, version or part count')
+    end = INSTALL_HEADER.size + count * INSTALL_ENTRY.size
+    if end > len(b): raise ValueError('truncated installer TOC entries')
+    parts, ranges = {}, []
+    for i in range(count):
+        kind, offset, size, digest = INSTALL_ENTRY.unpack_from(b, INSTALL_HEADER.size + i * INSTALL_ENTRY.size)
+        if kind not in INSTALL_PARTS or INSTALL_PARTS[kind] in parts: raise ValueError('unknown or duplicate installer part')
+        if offset < end or not size or offset + size >= len(b) or b[offset + size] != 0:
+            raise ValueError('installer part out of bounds or missing NUL')
+        if any(offset < hi and lo < offset + size + 1 for lo, hi in ranges):
+            raise ValueError('overlapping installer parts')
+        data = b[offset:offset + size]
+        if hashlib.sha256(data).digest() != digest: raise ValueError('installer part SHA256 mismatch: ' + INSTALL_PARTS[kind])
+        parts[INSTALL_PARTS[kind]] = data; ranges.append((offset, offset + size + 1))
+    if 'APP_ELF' not in parts or 'APP_JSON' not in parts: raise ValueError('missing installer app ELF or JSON')
+    if parts['APP_ELF'][:4] != b'\x7fELF': raise ValueError('installer app is not an ELF')
+    return parts
 
 def stanzas(text):
     out = []
@@ -87,10 +156,24 @@ def app(repo, pk, j, elf, ic):
     if elf is None: prev.update(fields); print('%-12s %-8s (latest release, already here)' % (slug, ver)); return
     put(repo, pk, slug, ver, elf, fields)
 
+def install(repo, pk, m, b):
+    parts = extract_installer(b)
+    j = json.loads(parts['APP_JSON'])
+    if j['slug'] != m['slug']: raise ValueError('%s: app.json says %s' % (m['slug'], j['slug']))
+    prev = pk.get(m['slug'], {})
+    here = prev.get('Version') == j['version'] and os.path.exists(os.path.join(repo, prev.get('Filename', '-')))
+    return app(repo, pk, j, None if here else parts['APP_ELF'], parts.get('APP_ICON'))
+
 def mirror(repo, pk, m):
+    if 'install' in m and 'file' in m:   # local installer, no GitHub request
+        with open(os.path.expanduser(m['file']), 'rb') as f: b = f.read()
+        return install(repo, pk, m, b)
     if 'file' in m: return local(repo, pk, m)
     r = json.loads(fetch('https://api.github.com/repos/%s/releases/latest' % m['github'], 'application/vnd.github+json'))
     assets = {x['name']: x['browser_download_url'] for x in r['assets']}
+    if 'install' in m:
+        if m['install'] not in assets: raise ValueError('%s %s: no installer %s' % (m['github'], r['tag_name'], m['install']))
+        return install(repo, pk, m, fetch(assets[m['install']]))
     if 'app' in m:   # a phone app: its ELF, app.json and icon.bc7 from the release
         assert m['app'] in assets and 'app.json' in assets, '%s %s: no %s / app.json' % (m['github'], r['tag_name'], m['app'])
         j = json.loads(fetch(assets['app.json'])); assert j['slug'] == m['slug'], (m['slug'], 'app.json says', j['slug'])

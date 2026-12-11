@@ -48,6 +48,13 @@ make release                          # FruitBasket.elf
 Start with [docs/apps.md](docs/apps.md) and `apps/hello`. Also: [pages and tabs](docs/pages.md),
 [payload menus](docs/menus.md), [internals](docs/internals.md).
 
+## Make a package
+
+Run `make release` in your app's folder. Attach just `build/install-<APP>.elf` to its GitHub release: the same file
+installs offline and supplies the app, metadata and optional icon to the store. Add a `repo/mirrors.json` entry like
+`{"slug": "myapp", "github": "you/myapp", "install": "install-myapp.elf"}`. Older releases can keep their `app`
+entries and loose files. Payloads without a phone app keep using `asset`. See [publishing an app](docs/apps.md#payloads-in-a-repo).
+
 ## Credits
 
 - saurik's [Cydia](https://github.com/autopear/Cydia), the inspiration

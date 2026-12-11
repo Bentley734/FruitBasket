@@ -1,4 +1,4 @@
-// install.c - an app's installer payload (make release: build/install-<app>.elf). Writes the app's payload and app.json
+// install.c - an app's installer payload (make release: build/install-<app>.elf). Writes the app's payload, app.json and optional icon.bc7
 // into /data/fruitbasket/apps/<slug>/ (each to a temporary file, then renamed over the old one: an interrupted install
 // leaves the old version whole), then starts the new version through the ELF loader (the running one, if any, exits:
 // the newest run of an app wins). phoned starts installed apps at its next start.
@@ -12,7 +12,7 @@
 #include <netinet/in.h>
 #include "proto.h"
 #include "app_gen.h"
-#include "install_gen.h"     // APP_ELF, APP_JSON
+#include "install_gen.h"     // APP_ELF, APP_JSON, optional APP_ICON
 
 #define DIR FB_APPS "/" APP_SLUG
 int sceNotificationSend(int user, bool logged, const char *payload);
@@ -44,6 +44,9 @@ int main(void) {
     mkdir(FB_ROOT, 0777); mkdir(FB_APPS, 0777); mkdir(DIR, 0777);
     FILE *lg = fopen(DIR "/install.log", "a");
     int r = put("app.elf", APP_ELF, APP_ELF_SIZE) || put("app.json", APP_JSON, APP_JSON_SIZE);
+#ifdef APP_ICON_SIZE
+    r = r || put("icon.bc7", APP_ICON, APP_ICON_SIZE);
+#endif
     int s = r ? -1 : start();
     char msg[160];
     snprintf(msg, sizeof msg, r ? "%s %s: install failed" : s ? "%s %s installed (not started: no ELF loader on 9021)" : "%s %s installed", APP_NAME, APP_VERSION);

@@ -20,7 +20,7 @@ make release                         # build/install-myapp.elf: installs it, pho
 The host (`phoned`) must already be running. Apps never need a game restart.
 
 An installed app lives in `/data/fruitbasket/apps/<slug>/`: `app.elf`, `app.json` (name, slug, version, requires),
-its log and its own files. `phoned` starts every installed app when it starts and restarts an app that dies (up to
+optional `icon.bc7`, its log and its own files. `phoned` starts every installed app when it starts and restarts an app that dies (up to
 3 times). An app that stops itself (`stop` trigger) stays stopped. A file named `disabled` in the folder skips it.
 
 ## layout.py
@@ -225,9 +225,24 @@ The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 A payload (an ELF without a phone app) goes in `repo/*.json` (`make repo`; fields in `sdk/tools/repo.py`). An app lists
 it in `depends`; FruitBasket shows it under the app's Includes, with an on/off switch.
 
-An app or payload released on its own GitHub repo goes in `repo/mirrors.json`: `"asset"` names a payload's ELF,
-`"app"` a phone app's ELF (the release also carries its `app.json` and `icon.bc7`). FruitBasket-repo adds each one's
-latest release by itself: hourly, or at once when the release sends it a `repository_dispatch` of type `release`.
+For a phone app, run `make release` in its folder and attach only `build/install-<APP>.elf` to its GitHub release.
+That one file works for offline installation and the store: it contains the app ELF, `app.json`, and `icon.bc7` if
+the build has one. In `repo/mirrors.json`, use the installer's exact release asset name:
+
+```json
+{"slug": "myapp", "github": "you/myapp", "install": "install-myapp.elf"}
+```
+
+The mirror reads the installer's `.fruitbasket` section without running it, checks each part's SHA-256 and the
+metadata's slug, and publishes the same app and icon files as a loose-file release. Rebuild older installers with
+this SDK first; they have no package TOC. Existing `"app": "myapp.elf"` entries still work with loose app ELF,
+`app.json` and optional `icon.bc7` assets. `"asset"` still names a payload's ELF without a phone app.
+FruitBasket-repo adds each one's latest release by itself: hourly, or at once when the release sends it a
+`repository_dispatch` of type `release`.
+
+To test the installer mirror without GitHub, add `"file": "/path/to/build/install-myapp.elf"` to the install entry
+in a scratch `mirrors.json`, then run `python3 sdk/tools/repo.py /path/to/scratch-repo --mirrors mirrors.json`.
+This reads that local installer and writes normal repo files; it does not send anything to a console.
 
 | Field | |
 |---|---|
