@@ -1513,7 +1513,9 @@ static int g_held, g_onpage; static uint32_t g_hold4[4]; static double g_holdt, 
 static uint32_t g_lastgrid;   // the grid icon focused when the app was opened (a bounce re-posts it)
 static double ms(void) { double t = phone_now(); return (t - (long)t) * 1000; }   // log: the millisecond   // g_onpage: page n >= 1 on screen
 static void vpage_reset(void);
+static int g_gridseen;   // a home grid focus came since this phoned started: g_active says what's on screen
 static void grid_focus(const uint32_t e4[4]) {   // home grid focus: one of ours? (the page goes back to 0 after each load)
+    g_gridseen = 1;
     if (!g_alt) { g_alt = 1; L("launcher in: the page slot takes its table entry"); page_arm(-1, 0); }
     g_page = 0; g_inapp = 0; g_onpage = 0; g_lastgrid = e4[2];
     int k = -1; for (int i = 0; i < PH_MAXAPPS; i++) if (A[i].used && A[i].ready && A[i].id == e4[2]) k = i;
@@ -1942,6 +1944,8 @@ static void pending_live(double t) {
     if (!t0) t0 = t;
     if (g_pid <= 0) { if (t - t0 > 2 && !stat(FB_APPS "/" APP_FB "/pending", &st)) pending_apply("the game isn't running"); return; }   // (stop + restart: safe without a game)
     if (g_active >= 0 && !strcmp(A[g_active].slug, APP_FB)) tseen = t;
+    if (!g_gridseen) return;   // (just took over: FruitBasket may be open, it isn't known yet. Swapping it under the player left the
+                               // phone stuck in it, Circle greyed out: wait for the home grid, else for the game to close)
     if (t - tseen < 3 || g_pid <= 0 || stat(FB_APPS "/" APP_FB "/pending", &st) || !app_find(APP_FB)) return;
     unlink(FB_APPS "/" APP_FB "/pending");
     int r = elf_send(FB_APPS "/" APP_FB "/app.elf");
