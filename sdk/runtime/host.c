@@ -267,7 +267,7 @@ static void jmp_at(uint8_t j[8], const uint8_t orig[8], uint64_t site, uint64_t 
 // SBIN 0, no thread is in the code and none can enter it. Meanwhile the site runs the game's own code.
 #define SPRING 0x805ae000ull   // 4 entries of 0x40 (spring.inc)
 #define SB_N   0x100
-#define SPRING2 0x805ae100ull  // the always-on hook's entry (sb2.asm; FruitBasket 0.2: a game hooked by 0.1.1 gets it added)
+#define SPRING2 0x805ae100ull  // the always-on hook's entry (sb2.asm; FruitBasket 0.2: a game hooked by a pre-0.2.0 test build gets it added)
 #define SB2_N  0x40
 // The code space (fbcode.h, cp_*): the free end of the game module mapped at 0x801a0000; its top 8 KB is phoned's own
 // code (spring.inc), the rest is handed out

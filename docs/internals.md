@@ -163,7 +163,7 @@ running phoned has the PP cave. While the PP hook is on, phoned writes `phoned/n
 NCWHO, NCVIA and the 8 NCSEEN ids.
 
 The PP hook has its own springboard block, SPRING2, with its own SBIN2 and SBEN2. A 0.2 phoned that takes over a game
-hooked by 0.1.1 adds it while the game runs. It writes the code first, then the springboard, then the site, with
+hooked by a pre-0.2.0 test build adds it while the game runs. It writes the code first, then the springboard, then the site, with
 SBEN2 at 0 until the hook is settled.
 
 ## CTL map
