@@ -54,7 +54,6 @@ if __name__ == '__main__':
 | `glyph` | Icon: a name from `phonekit.framework.GLYPHS`. |
 | `icon` | An image file to use as the icon instead. Falls back to `glyph` if the file is missing. |
 | `card`, `card_art`, `card_controls` | Put the app on the home-screen card, with optional art and prev / play-pause / next buttons. |
-| `card_layout` | The card's sizes for this app, e.g. `{'TITLE_W': 500, 'BAR_H': 0}` (`framework.CARD_LAYOUT`; others: the host's). |
 | `header_color`, `background`, `header_bg`, `header_text_color` | Game color names. `background` and `header_bg` can be functions of the page number. |
 | `title`, `header_style`, `header_items` | Header text, text style, and extra elements over the header. |
 | `about` | A dict (`by`, `links`, `note`): adds an About page as page 7. |
@@ -183,7 +182,6 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_focused()` | 1 while its grid icon has focus |
 | `phone_card_hotkey(on)` | Triangle on the home screen opens the card app |
 | `phone_card_show(on)` | show (1, default) or hide (0) the card app's card on the home screen |
-| `phone_card_layout(i, px)` | card app: a card size while the game runs (`PHONE_CARD_TITLE_W`, `_SUB_W`, `_BTN`, `_GAP`, `_CTL_BOTTOM`, `_CTL_RIGHT`, `_BAR_H`); -1 = the host's default. 0.2 hosts |
 | `phone_log(fmt, ...)` | write to `/data/fruitbasket/apps/<slug>/<slug>.log` |
 | `phone_trigger(name)` | 1 once if the file `<dir>/<name>` exists, which is then deleted |
 | `phone_require(i, met)` | requirement `i` of `requires` is there or not. Missing for 3 s: the Needs screen replaces the app's screens. Never reported: met |

@@ -65,13 +65,7 @@
 #define MODEL6 "PhoneExt2"             // app ints 5, 6, texts 8, 9
 #define MENT5 (CTL + 0x400)   // 2 x u64 handle entries of models 5, 6 (MENT4 + 8 * (k - 4))
 #define MSLOT5 (CTL + 0x410)  // 2 x {u32 handle, u32 owner} of models 5, 6 (ASEL 7, 8)
-#define MODEL7 "PhoneCardL1"           // the card's layout values (framework.LINT): 8 ints over models 7..10, 2 each
-#define MODEL8 "PhoneCardL2"
-#define MODEL9 "PhoneCardL3"
-#define MODEL10 "PhoneCardL4"
-#define MENT7 (CTL + 0x420)   // 4 x u64 handle entries of models 7..10
-#define MSLOT7 (CTL + 0x440)  // 4 x {u32 handle, u32 owner} of models 7..10 (ASEL 9..12)
-#define NMODEL 11
+#define NMODEL 7
 #define LOAD_MAX 0x3c0                // the load cave's room (the event cave is 0x400 after it)
 #define APPAREA (4u << 20)            // buffer room for app screens (append-only: a screen the game parsed is never overwritten)
 _Static_assert(NFILES == 3, "framework files: launcher, home, tile");
@@ -339,7 +333,6 @@ struct app {
     int used, ready;                       // ready: the whole screen file arrived
     char slug[24], name[48]; uint32_t token; struct sockaddr_in addr; double heard;
     char version[16];                      // (from 0.2.0 clients; else empty)
-    int32_t cl[8]; uint8_t clset;   // the card layout values it set (phone_card_layout: bit i of clset), else the host's defaults
     uint8_t glyph, nev, card, card_art, card_hotkey, card_off; uint32_t ev[PH_MAXEV_ALL], id;   // nev: with the extension
     uint32_t ssize, sgot; uint8_t *screen, *got;   // screen files (pages, concatenated) + which chunks arrived
     int npages, tabs, single; uint32_t poff[PH_MAXPAGES], psz[PH_MAXPAGES];
@@ -401,7 +394,7 @@ static int game_build_ok(void) {   // 1 ok, 0 another build, -1 code not readabl
     return 1;
 }
 static int ctl_reset(uint32_t session) {   // zeroed but for the springboard cells and our registered models (root names can't be registered twice per session)
-    static uint8_t z[CTL_N], keep[0x100], keep2[0x90]; int kept = 0;   // keep2: MENT .. MSLOT7 (0x3d0..0x460)
+    static uint8_t z[CTL_N], keep[0x100], keep2[0x50]; int kept = 0;
     if (!dr(CTL + 0xf80, keep, sizeof keep) && *(uint32_t *)keep == 9 && *(uint64_t *)(keep + 0x58) && rdw(APPID) == HOST_ID) kept = 1;
     if (kept) dr(MENT, keep2, sizeof keep2);
     // (never SBIN / SBEN, SBIN2 / SBEN2: a thread between its count in and out would leave SBIN wrapped)
@@ -717,8 +710,8 @@ static void model_tick(double t) {
     static double tc; if (g_mstate == 4 && t - tc > 1) { tc = t;
         if (!g_gbusy && !ent_ok(rq(AENT))) { L("model: object gone (the game reloaded the phone): making it again"); w64(AENT, 0); g_mstate = 9; g_mlost = 1; } }
 }
-static const char *const MNAME[NMODEL] = {MODEL0, MODEL1, MODEL2, MODEL3, MODEL4, MODEL5, MODEL6, MODEL7, MODEL8, MODEL9, MODEL10};
-static uint64_t ment(int k) { return k == 0 ? AENT : k == 1 ? AENT2 : k >= 7 ? MENT7 + (k - 7) * 8 : k >= 4 ? MENT4 + (k - 4) * 8 : MENT + (k - 2) * 8; }   // handle-entry cell of model k
+static const char *const MNAME[NMODEL] = {MODEL0, MODEL1, MODEL2, MODEL3, MODEL4, MODEL5, MODEL6};
+static uint64_t ment(int k) { return k == 0 ? AENT : k == 1 ? AENT2 : k >= 4 ? MENT4 + (k - 4) * 8 : MENT + (k - 2) * 8; }   // handle-entry cell of model k
 static void ui_tick(double t) {            // models 1..6 (one at a time), once model 0 is registered
     if (g_gbusy || g_mstate != 4 || !g_mreg) return;
     for (int k = 1; k < NMODEL; k++) {
@@ -729,7 +722,7 @@ static void ui_tick(double t) {            // models 1..6 (one at a time), once 
             if (rdw(APPID) == HOST_ID && ent_ok(rq(ment(k)))) { g_ust[k] = 4; sync_reset(); L("model: adopted %s", MNAME[k]); return; }
             if (rdw(AREQ) != 9 || rdw(WREQ) || rdw(TREQ)) return;
             uint64_t init[4] = {0, 0, 0, 0};
-            uint64_t slot = k == 1 ? AENT2 + 8 : k >= 7 ? MSLOT7 + (k - 7) * 8 : k >= 5 ? MSLOT5 + (k - 5) * 8 : MSLOT + (k - 2) * 8;   // (AENT2 + 8 = HSLOT2)
+            uint64_t slot = k == 1 ? AENT2 + 8 : k >= 5 ? MSLOT5 + (k - 5) * 8 : MSLOT + (k - 2) * 8;   // (AENT2 + 8 = HSLOT2)
             if (w64(ment(k), 0) || w64(slot, 0) || dw(AINIT, init, sizeof init) || w32(AZERO, 0x20) || w32(ANAME, joaat_cs(MNAME[k]))
                 || w32(ASEL, k == 1 ? 1 : k + 2)) return;
             w32(AREQ, 1); g_ust[k] = 2; g_ut[k] = t; return;
@@ -817,17 +810,9 @@ static void set_active(int k) {            // app k's values become the shared o
     for (int i = 0; i < PH_TEXTS; i++) set_text(TSLOT(i), A[k].tv[i]);
     set_text(3, A[k].name);
 }
-static int32_t g_clhost[CARD_NL] = {-1, -1, -1, -1, -1, -1, -1, -1};   // <phoned>/cardlayout: the defaults overridden (trying a layout live)
-static void card_layout(struct app *a, int i, int32_t v) {   // phone_card_layout(i, v): v < 0 = the host's default (CTL_W: computed)
-    if (v < 0 || v > 2000) a->clset &= ~(1u << i); else { a->cl[i] = v; a->clset |= 1u << i; }
-}
 static void card_update(void) {            // the card shows the first ready app that asked for it
     if (g_card >= 0 && !(A[g_card].used && A[g_card].ready && A[g_card].card && !A[g_card].card_off)) g_card = -1;
     if (g_card < 0) for (int k = 0; k < PH_MAXAPPS && g_card < 0; k++) if (A[k].used && A[k].ready && A[k].card && !A[k].card_off) { g_card = k; L("card: %s", A[k].slug); }
-    { const struct app *c = g_card >= 0 ? &A[g_card] : NULL; int32_t v[CARD_NL];   // the layout values: the app's, else the defaults
-      for (int j = 0; j < CARD_NL; j++) v[j] = c && (c->clset >> j & 1) ? c->cl[j] : g_clhost[j] >= 0 ? g_clhost[j] : CARD_LDEF[j];
-      v[7] = 3 * v[2] + 2 * v[3];      // CTL_W: the buttons' row
-      for (int j = 0; j < CARD_NL; j++) set_int(CARD_LV0 + j, v[j]); }
     if (g_card < 0) { set_int(6, 0); if (g_focus == 2) { g_focus = 0; set_int(3, 0); } return; }
     struct app *a = &A[g_card]; char up[48]; size_t i = 0;
     for (; a->name[i] && i < sizeof up - 1; i++) up[i] = a->name[i] >= 'a' && a->name[i] <= 'z' ? a->name[i] - 32 : a->name[i];
@@ -1206,8 +1191,7 @@ static void net_poll(double t) {
                     if (!s->got[m.s.off / PH_CHUNK]) { s->got[m.s.off / PH_CHUNK] = 1; s->sgot += m.s.n; }
                     if (s->sgot == s->ssize) { s->ready = 1; L("app %s ready (screen complete)", s->slug); stage_swap(k); } }
                 break;
-            case PH_INT: if (m.i.i == PH_I_CARD_HOTKEY) s->card_hotkey = m.i.v != 0; else if (m.i.i == PH_I_CARD_SHOW) s->card_off = !m.i.v; else if (m.i.i < PH_INTS) s->iv[m.i.i] = m.i.v;
-                else if (m.i.i >= PH_I_CARD_L0 && m.i.i < PH_I_CARD_L0 + 7) card_layout(s, m.i.i - PH_I_CARD_L0, m.i.v); break;
+            case PH_INT: if (m.i.i == PH_I_CARD_HOTKEY) s->card_hotkey = m.i.v != 0; else if (m.i.i == PH_I_CARD_SHOW) s->card_off = !m.i.v; else if (m.i.i < PH_INTS) s->iv[m.i.i] = m.i.v; break;
             case PH_TEXT: if (m.x.i < PH_TEXTS) { m.x.s[PH_TEXTLEN - 1] = 0; memcpy(s->tv[m.x.i], m.x.s, PH_TEXTLEN); } break;
             case PH_PIC: pic_chunk(s, &m.p, n); break;
             case PH_PING: reply(s, &from, PH_ACK, s->slug, s->token); break;
@@ -1231,7 +1215,6 @@ static void net_poll(double t) {
                                              a->card_hotkey = m.i.v != 0; card_update(); }
             else if (m.i.i == PH_I_CARD_SHOW) { if (a->card_off != !m.i.v) L("app %s: card %s", a->slug, m.i.v ? "shown" : "hidden");
                                              a->card_off = !m.i.v; card_update(); }
-            else if (m.i.i >= PH_I_CARD_L0 && m.i.i < PH_I_CARD_L0 + 7) { card_layout(a, m.i.i - PH_I_CARD_L0, m.i.v); if (g_card == (int)(a - A)) card_update(); }
             else if (m.i.i == PH_I_PAGE) {   // phone_page(): only the app on screen moves its own pages
                 if (g_active == (int)(a - A) && a->single && g_inapp && m.i.v >= 0 && m.i.v < PH_VPAGES) vpage_set(m.i.v, "app"); }
             else if (m.i.i < PH_INTS) { a->iv[m.i.i] = m.i.v; if (g_active == (int)(a - A) && !(a->single && ISLOT(m.i.i) == 9)) set_int(ISLOT(m.i.i), m.i.v); if (g_card == (int)(a - A)) card_update(); } break;
@@ -1691,10 +1674,6 @@ int main(void) {
         }
         if (state >= 3) continue;   // 3: fill failed after install. 4: refused before install, leave hooks alone.
         if (phone_trigger("areafull")) { apps_unplace(); g_abump = TOTAL + APPAREA - 64; g_tab3 = -2; L("areafull (test): the app area counts as full"); }   // the next screen shown moves to a new buffer
-        { struct stat cs; static double tcl; if (t - tcl > 1 && !stat(PDIR "/cardlayout", &cs)) { tcl = t;   // "584 360 64 10 24 64 4" (-1: default): the card's sizes, now
-            char *b = fb_slurp(PDIR "/cardlayout", 256, NULL); unlink(PDIR "/cardlayout");
-            if (b) { char *q = b; for (int j = 0; j < CARD_NL - 1; j++) { char *e; long v = strtol(q, &e, 10); if (e == q) break; g_clhost[j] = v < 0 || v > 2000 ? -1 : (int32_t)v; q = e; }
-                     free(b); L("card layout: %d %d %d %d %d %d %d (host defaults; -1 = built in)", g_clhost[0], g_clhost[1], g_clhost[2], g_clhost[3], g_clhost[4], g_clhost[5], g_clhost[6]); card_update(); } } }
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
         wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); nc_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);

@@ -37,18 +37,6 @@ CARD_EVENTS = ('PHONE_CARD_PREV', 'PHONE_CARD_PLAYPAUSE', 'PHONE_CARD_NEXT')
 _CF = [(0, '_widgetHeaderText'), (0, '_widgetSubheaderText'), (1, '_widgetHeaderText'), (1, '_widgetSubheaderText')]
 _CT = [(0, '_widgetHeaderRawText'), (0, '_widgetSubheaderRawText'), (1, '_widgetHeaderRawText')]
 def CINT(i): m, f = _CF[i]; return '%s.%s' % (CARD_MODELS[m], f)
-# The card's layout values: sizes and margins bound to 8 ints over 4 more models (PhoneCardL1..4), so the host (its defaults)
-# or the card app (phone_card_layout) changes the card's layout while the game runs: the card's elements come with the
-# home screen, loaded once per game, their sizes don't. Index -> CARD_LAYOUT[i]: name, default (the host's: files.h).
-CARD_LAYOUT = [('TITLE_W', 584), ('SUB_W', 360), ('BTN', 64), ('GAP', 10), ('CTL_BOTTOM', 24), ('CTL_RIGHT', 64), ('BAR_H', 4), ('CTL_W', None)]
-# TITLE_W / SUB_W: the title's / subtitle's width (0 + BTN 0: no subtitle line); BTN: a transport button's size, and the
-# subtitle line's height; GAP: between the buttons; CTL_BOTTOM / CTL_RIGHT: the buttons' margins in the card; BAR_H: the
-# progress bar's height (0: none); CTL_W: the buttons' row (the host: 3 * BTN + 2 * GAP)
-def LINT(i): return 'PhoneCardL%d.%s' % (i // 2 + 1, '_widgetHeaderText' if i % 2 == 0 else '_widgetSubheaderText')
-def LDEF(name): return dict(CARD_LAYOUT)[name]
-def L_(name): return LINT([n for n, _ in CARD_LAYOUT].index(name))
-def _binds(*links):     # a BindingSet of several (member, path) links
-    return S('BindingSet', S('LinkRequests', *[ui._link(m, p) for m, p in links]))
 def CTEXT(i): m, f = _CT[i]; return '%s.%s' % (CARD_MODELS[m], f)
 STATE, LINK = 'app_custom', 'to_app_custom'
 # pages 1..7: spare game screens, one per page (dev screens, and the 'blocked' / splash screens of the crypto, news,
@@ -186,17 +174,15 @@ def _palette(name, w, h, path, tint, flags=()):
         ims.append(im)
     return ims
 
-CTL_B, CTL_GAP = LDEF('BTN'), LDEF('GAP')   # the card's transport buttons: size, gap (their defaults: bound, CARD_LAYOUT)
+CTL_B, CTL_GAP = 64, 10        # the card's transport buttons: size, gap
 CTL_W = 3 * CTL_B + 2 * CTL_GAP
 def _card_controls():
     """|<  play/pause  >| at the right of the card's subtitle line (a row in the card's container, after the card:
     Down from the card reaches it). Shown for an app with card controls; play/pause follows CARD_PLAYING."""
     W = 'COLOR_PURE_WHITE'
     def btn(i, kids_):
-        b = panel('BTN_CCtl%d' % i, [rect('RECT_CCtlHi', color=ACCENT, radius=CTL_B // 2, lp=FILL(), binding=ui.focus_binding())] + kids_,
-                  LP(CTL_B, CTL_B, va='VALIGN_CENTER', m=(CTL_GAP, 0, 0, 0) if i else None), [ui.focusable(), ui.selectable(CARD_EVENTS[i])])
-        b[3].append(_binds(('LayoutParams.width', L_('BTN')), ('LayoutParams.height', L_('BTN')), *([('LayoutParams.leftMargin', L_('GAP'))] if i else [])))
-        return b
+        return panel('BTN_CCtl%d' % i, [rect('RECT_CCtlHi', color=ACCENT, radius=CTL_B // 2, lp=FILL(), binding=ui.focus_binding())] + kids_,
+                     LP(CTL_B, CTL_B, va='VALIGN_CENTER'), [ui.focusable(), ui.selectable(CARD_EVENTS[i])])
     def skip(back):
         tri = image('IMG_CSkipTri', 'audio_play', CENTER(32, 32), color=W, flip=back)
         bar = rect('RECT_CSkipBar', color=W, radius=3, lp=CENTER(5, 26))
@@ -208,17 +194,12 @@ def _card_controls():
     # No set_focus(1) (play/pause first): its constant binding reads a PhoneApp int, and on the first phone open after a
     # send that model registers after the screen has placed its focus, so the binding's first value made setFocus take
     # the screen's focus (Cross on a grid icon then pressed play/pause). Entering the row lands on the button used last.
-    row = stack('STACK_CCtl', [btn(0, [skip(True)]), btn(1, [bars, play]), btn(2, [skip(False)])], LP(CTL_W, CTL_B), horizontal=True, padding=0,
-                behaviors=[ui.row_nav(restore=True)])   # (the gap: buttons 1 and 2's left margin, GAP)
-    row[3].append(_binds(('LayoutParams.width', L_('CTL_W')), ('LayoutParams.height', L_('BTN'))))
+    row = stack('STACK_CCtl', [btn(0, [skip(True)]), btn(1, [bars, play]), btn(2, [skip(False)])], LP(CTL_W, CTL_B), horizontal=True, padding=CTL_GAP,
+                behaviors=[ui.row_nav(restore=True)])
     # right: the hint widget's margin 16 + its content's 32 + the card row's 16; bottom: on the subtitle line
     # (_card_content's PAN_CSubRow, CTL_B tall: over content 6 + row 10 + bar 4 + its margin 2 + padding 2)
-    pan = panel('PAN_CCtl', [row], LP(CTL_W, CTL_B, ha='HALIGN_RIGHT', va='VALIGN_BOTTOM', m=(0, 0, LDEF('CTL_RIGHT'), LDEF('CTL_BOTTOM'))),
-                binding=bind_if('Visible', CINT(3), CARD_CONTROLS, op='GREATER_EQUAL'))
-    lr = [c for c in pan[3] if c[0] == 'S' and c[1] == 'BindingSet'][0][3][0]   # its LinkRequests: + the layout values
-    lr[3] += [ui._link(m, p) for m, p in (('LayoutParams.width', L_('CTL_W')), ('LayoutParams.height', L_('BTN')),
-                                          ('LayoutParams.bottomMargin', L_('CTL_BOTTOM')), ('LayoutParams.rightMargin', L_('CTL_RIGHT')))]
-    return pan
+    return panel('PAN_CCtl', [row], LP(CTL_W, CTL_B, ha='HALIGN_RIGHT', va='VALIGN_BOTTOM', m=(0, 0, 64, 24)),
+                 binding=bind_if('Visible', CINT(3), CARD_CONTROLS, op='GREATER_EQUAL'))
 
 def _card_content():           # art | glyph + NAME / title / subtitle / progress
     A = 112; TW = 752 - 2 * 16 - A - 24   # compact (a fifth row of icons must fit): card inner width 752, padding 16, gap 24
@@ -227,14 +208,13 @@ def _card_content():           # art | glyph + NAME / title / subtitle / progres
     # (no small glyph by the name: a second palette on CINT(2) took it to 35 bindings, over the game's 32, a crash when
     # the card's app or Triangle state changed)
     head = label('TXT_CApp', ' ', 'WIDGET_SUBHEADER_TEXT', LP(TW, ha='HALIGN_LEFT'), color=ACCENT, size=26, binding=bind_text(CTEXT(2)))
-    title = label('TXT_CTitle', ' ', 'WIDGET_HEADER_TEXT', LP(LDEF('TITLE_W'), ha='HALIGN_LEFT'),   # the whole width: the controls are on the line below color='COLOR_PURE_WHITE', size=36,
-                  binding=_binds(('RawText', CTEXT(0)), ('LayoutParams.width', L_('TITLE_W'))), behaviors=[marquee()], halign='LEFT')
-    sub = label('TXT_CSub', ' ', 'WIDGET_SUBHEADER_TEXT', LP(LDEF('SUB_W'), ha='HALIGN_LEFT', va='VALIGN_CENTER'),   # room for the controls color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', size=30,
-                binding=_binds(('RawText', CTEXT(1)), ('LayoutParams.width', L_('SUB_W'))), behaviors=[marquee()], halign='LEFT')
-    sub = panel('PAN_CSubRow', [sub], LP(TW, CTL_B, ha='HALIGN_LEFT'), binding=_binds(('LayoutParams.height', L_('BTN'))))   # the subtitle line, as tall as the controls beside it (_card_controls)
-    bm = bind_meter(CINT(0), CINT(1)); bm[3][0][3].append(ui._link('LayoutParams.height', L_('BAR_H')))
-    bar = meter('METER_CProgress', TW, LDEF('BAR_H'), track='COLOR_PURE_WHITE', track_alpha=0x30, binding=bm,
-                lp=LP(TW, LDEF('BAR_H'), ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(0, 2, 0, 0)))
+    title = label('TXT_CTitle', ' ', 'WIDGET_HEADER_TEXT', LP(TW, ha='HALIGN_LEFT'),   # the whole width: the controls are on the line below color='COLOR_PURE_WHITE', size=36,
+                  binding=bind_text(CTEXT(0)), behaviors=[marquee()], halign='LEFT')
+    sub = label('TXT_CSub', ' ', 'WIDGET_SUBHEADER_TEXT', LP(TW - CTL_W - 12, ha='HALIGN_LEFT', va='VALIGN_CENTER'),   # room for the controls color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', size=30,
+                binding=bind_text(CTEXT(1)), behaviors=[marquee()], halign='LEFT')
+    sub = panel('PAN_CSubRow', [sub], LP(TW, CTL_B, ha='HALIGN_LEFT'))   # the subtitle line, as tall as the controls beside it (_card_controls)
+    bar = meter('METER_CProgress', TW, 4, track='COLOR_PURE_WHITE', track_alpha=0x30, binding=bind_meter(CINT(0), CINT(1)),
+                lp=LP(TW, 4, ha='HALIGN_LEFT', va='VALIGN_CENTER', m=(0, 2, 0, 0)))
     info = stack('STACK_CInfo', [head, title, sub, bar], LP(TW, ha='HALIGN_LEFT', va='VALIGN_CENTER'), padding=2)
     return stack('STACK_CRow', [art, info], LP(va='VALIGN_CENTER', m=(16, 10, 16, 10)), horizontal=True, padding=24)
 
@@ -333,8 +313,6 @@ def build(out):
     L.append('static const uint32_t CARD_EV_HASH[3] = {%s};   // the card controls (CARD_EVENTS)' % ','.join('0x%08xu' % joaat(e.lower()) for e in CARD_EVENTS))
     L.append('#define CARD_CONTROLS 0x%x\n#define CARD_PLAYING 0x%x\n#define CARD_HOTKEY 0x%x' % (CARD_CONTROLS, CARD_PLAYING, CARD_HOTKEY))
     L.append('#define CARD_OPEN_HASH 0x%08xu' % joaat(CARD_OPEN.lower()))
-    L.append('#define CARD_NL %d   // the card\'s layout values (framework.CARD_LAYOUT), values CARD_LV0.. (models 7..10)\n#define CARD_LV0 14' % len(CARD_LAYOUT))
-    L.append('static const int32_t CARD_LDEF[CARD_NL] = {%s};   // their defaults (-1: computed: CTL_W)' % ','.join(str(-1 if d is None else d) for _, d in CARD_LAYOUT))
     os.makedirs(out, exist_ok=True)
     open(os.path.join(out, 'files.h'), 'w').write('\n'.join(L) + '\n')
 

@@ -39,10 +39,6 @@ int phone_picture(int i, const void *bc7, uint32_t size);   // replace picture i
                                            // pixels (BC7, its exact size); NULL = back to the built-in image. -1: bad size
 void phone_card_hotkey(int on);            // card app: 1 = Triangle on the home screen opens it (prompt: its name)
 void phone_card_show(int on);              // card app: 0 = its card is hidden from the home screen (default 1)
-enum { PHONE_CARD_TITLE_W, PHONE_CARD_SUB_W, PHONE_CARD_BTN, PHONE_CARD_GAP, PHONE_CARD_CTL_BOTTOM, PHONE_CARD_CTL_RIGHT, PHONE_CARD_BAR_H, PHONE_CARD_NL };
-void phone_card_layout(int i, int px);     // card app: the card's layout value i (framework.CARD_LAYOUT; pixels) while the
-                                           // game runs, e.g. (PHONE_CARD_BAR_H, 0): no progress bar; px < 0: the host's
-                                           // default. Starts as App(card_layout=...). FruitBasket 0.2 (older: ignored)
 int phone_live(void);                      // 1 while the host has the app and the game's phone is ready for it
 int phone_focused(void);                   // 1 while the app's grid entry has focus on the home screen
 double phone_now(void);                    // seconds (wall clock, sub-second resolution)

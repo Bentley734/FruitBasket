@@ -65,8 +65,7 @@ on the real file, checks every needle is unique, and audits the programs' fragme
 The NT cave allocates five objects of the home screen's hint-widget class and registers them as binding roots:
 `PhoneApp` and `PhoneAppUI` (the active app's values), `PhoneCard` and `PhoneCardUI` (the card app's values) and
 `PhoneNav` (int 8 the page, int 9 the focus page, texts 4 and 5), and since 0.2.0 `PhoneExt` (int 10 the page again,
-app int 4, texts 6 and 7) and `PhoneExt2` (app ints 5 and 6, texts 8 and 9), and `PhoneCardL1`..`PhoneCardL4` (the card's
-layout values, below). The host writes values with the game's own RawText
+app int 4, texts 6 and 7) and `PhoneExt2` (app ints 5 and 6, texts 8 and 9). The host writes values with the game's own RawText
 builder, a GC write barrier and a field-changed notice, which makes the bindings refresh.
 
 The notice goes through the game's dispatcher (`0x2603f00`, keyed `{joaat("cellphone"), id}`), which gathers a
@@ -179,7 +178,6 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 | `0x340–0x3c8` | grid handles, count, arrays grown |
 | `0x3d0–0x400` | card and page model handles (MENT, MSLOT, MENT4) |
 | `0x400–0x420` | PhoneExt / PhoneExt2 handles (MENT4 + 8, + 0x10; MSLOT5) |
-| `0x420–0x460` | PhoneCardL1..4 handles (MENT7, MSLOT7) |
 | `0x500–0x540` | text requests, walker hits, ring index |
 | `0x540–0x650` | load log ring (diagnostics) |
 | `0x700–0x764` | grid state, model owner |
@@ -192,18 +190,8 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 | `0xee0–0xf00` | springboards: SBIN, SBEN (4 × u32 each: nt, load, ev, wk) |
 | `0xf00–0x1080` | notices, model requests |
 
-A 0.2.0 host keeps 0x3d0–0x460 across a layout reset. An older host taking over in the same game session keeps less
-and zeroes the newer models' GC root slots: going back to an older phoned needs a game restart.
-
-## The card's layout
-
-The card's elements come with `homescreen_main`, which the game loads once per session, so they can't change while
-the game runs. Their sizes can: the title's and subtitle's widths, the buttons' size, gap and margins, and the
-progress bar's height are bound to 8 ints of `PhoneCardL1`..`PhoneCardL4` (`framework.CARD_LAYOUT`; a value 0 hides
-the bar or the subtitle line). The host writes the card app's values (`App(card_layout=...)`, `phone_card_layout`),
-else its defaults (`CARD_LDEF`, or the numbers in `<phoned>/cardlayout`, read and removed: for trying a layout live).
-`CTL_W`, the buttons' row, is computed (3 × button + 2 × gap). A new phoned with new defaults changes the card at
-takeover; new elements still need a game restart.
+A 0.2.0 host keeps 0x3d0–0x420 across a layout reset. An older host taking over in the same game session keeps only
+0x3d0–0x400 and zeroes PhoneExt's and PhoneExt2's GC root slots: going back to an older phoned needs a game restart.
 
 Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
 springboards `0x936b0c0`, WK `0x936b200`, always-on springboard `0x936b9c0`, PP `0x936ba00` (to `0x936bbc0`). The host

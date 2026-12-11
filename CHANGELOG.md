@@ -21,7 +21,6 @@
 
 **Home screen card**
 - song title uses the whole width now, smaller skip / play buttons sit next to the subtitle, thinner progress bar
-- card sizes (title / subtitle width, buttons, progress bar) change live now, no game restart. Apps can set their own (`card_layout`, `phone_card_layout`)
 
 **FruitBasket app**
 - Installed shows every app on the phone, incl. ones sent straight to the console (`make send`, test builds). They act like any other installed app, Uninstall stops + removes them

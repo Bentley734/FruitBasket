@@ -33,8 +33,7 @@ WLIST equ 0xE7C2FE0          ; 2 x {u64 offset (0 = none), u64 value}
 AIDX  equ 0xE7C2F2C          ; u32 next ring slot
 ARING equ 0xE7C2F40          ; 8 x u64: args[0] of recent calls (diagnostic)
 ASEL  equ 0xE7C3058          ; u32 object for AREQ 1/8: 0 = model 0 (HSLOT/AENT), 1 = model 1 (HSLOT2/AENT2), 2/3 grid item/box,
-                             ; 4/5/6 = models 2/3/4 (MSLOT/MENT, MENT4), 7/8 = models 5/6 (MSLOT5, MENT4 + 8 / + 0x10),
-                             ; 9..12 = models 7..10 (MSLOT7, MENT7)
+                             ; 4/5/6 = models 2/3/4 (MSLOT/MENT, MENT4), 7/8 = models 5/6 (MSLOT5, MENT4 + 8 / + 0x10)
 WSEL  equ 0xE7C305C          ; u32 object for WREQ
 WN2   equ 0xE7C2780          ; u32: 1 = WREQ also applies WLIST2 to WSEL2 (a second model in the same frame)
 WSEL2 equ 0xE7C2784          ; u32 object for WLIST2
@@ -59,8 +58,6 @@ MENT  equ 0xE7C23D0          ; 2 x u64 handle-table entries of models 2, 3 (the 
 MSLOT equ 0xE7C23E0          ; 3 x {u32 handle, u32 owner} of models 2, 3, 4 (ASEL 4, 5, 6)
 MENT4 equ 0xE7C23F8          ; u64 handle-table entry of model 4 (the page model); models 5, 6 (PhoneExt, PhoneExt2) at +8, +0x10
 MSLOT5 equ 0xE7C2410         ; 2 x {u32 handle, u32 owner} of models 5, 6 (ASEL 7, 8)
-MENT7 equ 0xE7C2420          ; 4 x u64 handle-table entries of models 7..10 (PhoneCardL1..4: the card's layout values)
-MSLOT7 equ 0xE7C2440         ; 4 x {u32 handle, u32 owner} of models 7..10 (ASEL 9..12)
 ; native call (an app's request, e.g. pedswap): the cave calls handler NCFN(ctx) on the script thread with NCARGC
 ; 8-byte argument slots NCARGS; the result in NCRET. NCREQ: 1 = call (cave: 2 busy, 3 done). In the free gap after WENT.
 NCREQ  equ 0xE7C2E40         ; u32
@@ -222,9 +219,6 @@ ORG NT_BODY
     cmp eax, 7
     jb .rsl
     lea rbx, [MSLOT5-56+rax*8]
-    cmp eax, 9
-    jb .rsl
-    lea rbx, [MSLOT7-72+rax*8]
 .rsl:
     mov rdi, rbx                 ; strong GC root, the game's way: 0x41b2e60(&slot{u32 handle, u32 owner}, obj)
     mov rsi, r12                 ; -> handle table 2 (heap+0x1620): scanned + forwarded by every GC, never cleared
@@ -251,7 +245,7 @@ ORG NT_BODY
     lock cmpxchg dword [AREQ], ecx
     jnz .aout
     mov ecx, [ASEL]
-    cmp ecx, 4                   ; ASEL 4..12 -> models 2..10
+    cmp ecx, 4                   ; ASEL 4..8 -> models 2..6
     jb .pubc
     sub ecx, 2
 .pubc:
@@ -505,7 +499,7 @@ rawset:                          ; rsi = utf8, edx = field offset from the objec
 .rs_x:
     ret
 
-cur:                             ; ecx = model 0..10 -> r12 = its current address; ZF = 1 when it is a live
+cur:                             ; ecx = model 0..6 -> r12 = its current address; ZF = 1 when it is a live
     mov rax, [AENT]              ; script-heap object of our type (the GC keeps the handle entry up to date)
     test ecx, ecx
     jz .c1
@@ -515,13 +509,8 @@ cur:                             ; ecx = model 0..10 -> r12 = its current addres
     cmp ecx, 4
     jb .c23
     cmp ecx, 6
-    ja .c7
-    mov rax, [MENT4-32+rcx*8]    ; models 4..6
-    jmp .c1
-.c7:
-    cmp ecx, 10
     ja .cbad
-    mov rax, [MENT7-56+rcx*8]    ; models 7..10
+    mov rax, [MENT4-32+rcx*8]    ; models 4..6
     jmp .c1
 .c23:
     mov rax, [MENT-16+rcx*8]

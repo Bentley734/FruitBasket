@@ -62,11 +62,6 @@ static char g_tv[PHONE_TEXTS][PH_TEXTLEN]; static uint8_t g_tdirty[PHONE_TEXTS];
 static int32_t g_hotkey = -1; static uint8_t g_hdirty;
 void phone_card_hotkey(int on) { if (g_hotkey == !!on) return; g_hotkey = !!on; g_hdirty = 1; }
 static int32_t g_cshow = -1; static uint8_t g_cdirty;
-#ifndef APP_CARD_LAYOUT
-#define APP_CARD_LAYOUT {-1, -1, -1, -1, -1, -1, -1}
-#endif
-static int32_t g_cl[PHONE_CARD_NL] = APP_CARD_LAYOUT; static uint8_t g_cldirty[PHONE_CARD_NL];
-void phone_card_layout(int i, int px) { if (i < 0 || i >= PHONE_CARD_NL) return; if (px < 0) px = -1; if (g_cl[i] == px) return; g_cl[i] = px; g_cldirty[i] = 1; }
 static int32_t g_page = -1; static uint8_t g_pdirty;
 void phone_page(int n) { if (n < 0 || n >= PH_VPAGES) return; g_page = n; g_pdirty = 1; }   // (sent once: the host moves on from there)
 static uint32_t g_caps; static int g_capsknown;
@@ -177,8 +172,6 @@ static void send_values(int all) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_HOTKEY; m.v = g_hotkey; tx(&m, sizeof m); g_hdirty = 0; }
     if (g_page >= 0 && g_pdirty) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_PAGE; m.v = g_page; tx(&m, sizeof m); g_pdirty = 0; }
-    for (int i = 0; i < PHONE_CARD_NL; i++) if (APP_CARD && ((all && g_cl[i] >= 0) || g_cldirty[i])) {   // (all: only the ones set; -1 = the default)
-        struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_L0 + i; m.v = g_cl[i]; tx(&m, sizeof m); g_cldirty[i] = 0; }
     if (g_cshow >= 0 && (all || g_cdirty)) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_SHOW; m.v = g_cshow; tx(&m, sizeof m); g_cdirty = 0; }
     for (int i = 0; i < PHONE_TEXTS; i++) if (all || g_tdirty[i]) {
