@@ -25,7 +25,8 @@ NEWARR equ 0x139aa30
 GAME_APPS equ 14
 NEW_LEN   equ 32
 %include "ntsyms.inc"
-ORG 0x936a600
+%include "spring.inc"
+ORG G_BODY
 gappend:
     sub rsp, 8
     call save

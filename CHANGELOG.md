@@ -6,7 +6,7 @@
 - phoned updates itself while the game runs. A new one just takes over, no reboot
 - app updates show right away mid-game, no more 0x8b crash on an updated screen
 - FruitBasket updates itself once you leave it
-- first update from 0.1 still needs one game restart (0.1 doesn't have the springboards yet)
+- first update from 0.1 still needs one game restart (0.1 doesn't have the springboards yet, and phoned's hooks moved)
 - update texts in FruitBasket say when stuff takes over vs. needs a restart
 
 **Apps / SDK**
@@ -20,6 +20,7 @@
 - native calls with the phone closed (NCREQ 4, pinned to a script with NCSID), see docs/internals.md
 - code space for apps' own hooks: `phone_code_alloc` / `fbcode.h` (any payload) hands out game code memory nobody else uses, instead of everyone picking spots in the same padding as VI-Patch and co
 - `phone_data_alloc` / `fb_data_alloc` the same for their data, from the game's own heap
+- phoned's own hooks moved out of that padding too, into the same spare code space. They overlapped VI-Patch's Gyro aim, Freecam, Custom radio and Lucia swap code
 
 **Home screen card**
 - song title uses the whole width now, smaller skip / play buttons sit next to the subtitle, thinner progress bar

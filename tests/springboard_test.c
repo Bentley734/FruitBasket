@@ -16,16 +16,16 @@
 #include <time.h>
 #include <unistd.h>
 
-#define SPRING 0x936b0c0ull
+#define SPRING 0x805ae000ull
 #define CTL    0xE7C2000ull
 #define SBIN   (CTL + 0xee0)
 #define SBEN   (CTL + 0xef0)
 #define CNT    (CTL + 0x100)   // bodies: 4 x u32 per-hook run counts (+0x10: body B's notify count)
 static const struct { uint64_t site, body; int nops; uint8_t orig[8]; } H[4] = {
-    { 0x71604f0, 0x9369b00, 1, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56} },
-    { 0x209de30, 0x936ac40, 1, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56} },
-    { 0x33ae110, 0x936b040, 1, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56} },
-    { 0x25ca33c, 0x936b200, 2, {0xc6, 0x85, 0x5b, 0xfd, 0xff, 0xff, 0x01, 0xc7} } };
+    { 0x71604f0, 0x805ae200, 1, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56} },
+    { 0x209de30, 0x805af100, 1, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56} },
+    { 0x33ae110, 0x805af500, 1, {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56} },
+    { 0x25ca33c, 0x805af600, 2, {0xc6, 0x85, 0x5b, 0xfd, 0xff, 0xff, 0x01, 0xc7} } };
 static void *map(uint64_t a, size_t n) {
     void *p = mmap((void *)(a & ~0xfffull), n, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (p == MAP_FAILED) { perror("mmap"); exit(2); } return p; }
@@ -65,7 +65,7 @@ int main(int argc, char **argv) {
     unsafe = argc > 5 && !strcmp(argv[5], "unsafe"); nosettle = argc > 5 && !strcmp(argv[5], "nosettle");
     size_t sn, an, bn; uint8_t *sb = slurp(argv[1], &sn), *ba = slurp(argv[2], &an), *bb = slurp(argv[3], &bn);
     if (sn != 0x100) { fprintf(stderr, "springboards: %zu bytes\n", sn); return 2; }
-    map(0x9369000, 0x3000); map(CTL, 0x2000);
+    map(0x805ae000, 0x2000); map(CTL, 0x2000);
     for (int h = 0; h < 4; h++) map(H[h].site, 0x2000);
     // the other hooks' code: count and go to the tail (jmp rel32 to SPRING + 0x40 h + 0x18)
     for (int h = 1; h < 4; h++) { uint8_t *c = (uint8_t *)(uintptr_t)H[h].body; uint32_t cnt = (uint32_t)(CNT + 4 * h);

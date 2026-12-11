@@ -52,7 +52,7 @@ GITY  equ 0xE7C2738          ; u64 item type
 GBTY  equ 0xE7C2740          ; u64 box (element) type
 GLAST equ 0xE7C2748          ; u32 app id the game's list ends with (Settings)
 GDIAG equ 0xE7C274C          ; u32 how far the last check got
-gappend equ 0x936a600        ; grid cave (g.asm)
+gappend equ G_BODY        ; grid cave (g.asm)
 HSLOT3 equ 0xE7C2750         ; {u32 handle, u32 owner} of our item (ASEL 2); HSLOT4 at +8: our box (ASEL 3)
 MENT  equ 0xE7C23D0          ; 2 x u64 handle-table entries of models 2, 3 (the card's)
 MSLOT equ 0xE7C23E0          ; 3 x {u32 handle, u32 owner} of models 2, 3, 4 (ASEL 4, 5, 6)

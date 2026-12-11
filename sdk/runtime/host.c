@@ -72,16 +72,16 @@ _Static_assert(NFILES == 3, "framework files: launcher, home, tile");
 
 // ---- eboot sites / caves ----
 #define SITE  0x209de30ull   // load
-#define CAVE  0x936ac40ull
+#define CAVE  0x805af100ull
 #define ESITE 0x33ae110ull   // event
-#define ECAVE 0x936b040ull
+#define ECAVE 0x805af500ull
 #define WSITE 0x25ca33cull   // walker
-#define WCAVE 0x936b200ull
+#define WCAVE 0x805af600ull
 #define NSITE 0x71604f0ull   // notify (script thread)
-#define NCAVE 0x9369b00ull
-#define GCAVE 0x936a600ull   // grid (called from NCAVE)
+#define NCAVE 0x805ae200ull
+#define GCAVE 0x805aea00ull   // grid (called from NCAVE)
 #define PSITE 0x707c1d0ull   // always-on (PLAYER_PED_ID's handler: script threads, every frame; pp.asm)
-#define PCAVE 0x936ba00ull
+#define PCAVE 0x805af700ull
 static const uint8_t ORIG[8]  = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 static const uint8_t EORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 static const uint8_t WORIG[8] = {0xc6, 0x85, 0x5b, 0xfd, 0xff, 0xff, 0x01, 0xc7};
@@ -265,10 +265,22 @@ static void jmp_at(uint8_t j[8], const uint8_t orig[8], uint64_t site, uint64_t 
 // site's displaced instructions. So a host replaces a hook's code while the game runs: SBEN 0, wait for SBIN 0, rewrite,
 // SBEN 1. A thread counts itself in (a locked add) before it reads SBEN: once the host has cleared SBEN and then reads
 // SBIN 0, no thread is in the code and none can enter it. Meanwhile the site runs the game's own code.
-#define SPRING 0x936b0c0ull   // 4 entries of 0x40 (spring.inc)
+#define SPRING 0x805ae000ull   // 4 entries of 0x40 (spring.inc)
 #define SB_N   0x100
-#define SPRING2 0x936b9c0ull  // the always-on hook's entry (sb2.asm; FruitBasket 0.2: a game hooked by 0.1.1 gets it added)
+#define SPRING2 0x805ae100ull  // the always-on hook's entry (sb2.asm; FruitBasket 0.2: a game hooked by 0.1.1 gets it added)
 #define SB2_N  0x40
+// The code space (fbcode.h, cp_*): the free end of the game module mapped at 0x801a0000; its top 8 KB is phoned's own
+// code (spring.inc), the rest is handed out
+#define CP_END 0x805ac04eull
+#define CP_LO  0x805ac0c0ull
+#define CP_HI  0x805ae000ull   // (above: phoned's own code, spring.inc: 0x805ae000..0x805b0000)
+#define CP_N   64
+#define CODEF  PDIR "/code"
+static const uint8_t CP_SIG[16] = {0x48,0x83,0x3d,0xc2,0xe0,0x18,0x00,0x00,0x75,0xac,0xeb,0xb6,0x31,0xdb,0xeb,0xe7};   // its last code bytes
+static int cp_module(void) {   // 1 the module is the known build, 0 another, -1 not readable (not loaded yet)
+    uint8_t sig[16]; if (dr(CP_END - 16, sig, 16)) return -1;
+    return !memcmp(sig, CP_SIG, 16);
+}
 #define G_MAX  0x640
 enum { H_NT, H_LOAD, H_EV, H_WK, H_PP, NHOOK };
 #define NCORE 4               // hooks 0..3: one springboard block, all or none; H_PP: on its own
@@ -462,6 +474,7 @@ static int adopt(void) {   // every site jumps to our springboards: an earlier p
 static int install(void) {   // into one game session; 0 = hooks in (or adopted), -1 = retry, -2 = refused this session
     { int ok = game_build_ok(); if (ok < 0) return -1; if (!ok) return -2; }
     if (hooks_decode()) return -2;
+    { int m = cp_module(); if (m < 0) return -1; if (!m) { L("the game module phoned's code goes in (at 0x801a0000) isn't the known build - off for this session"); return -2; } }
     uint8_t s[NHOOK][8], j[NHOOK][8], cur[SB_N]; int ours = 0, orig = 0;
     for (int h = 0; h < NCORE; h++) {
         jmp_at(j[h], HK[h].orig, HK[h].site, sb_entry(h), HK[h].nops);
@@ -471,7 +484,7 @@ static int install(void) {   // into one game session; 0 = hooks in (or adopted)
     g_nt = 0; apps_unplace();
     if (ours == NCORE) return adopt();
     if (ours || orig != NCORE) {
-        L("the game has hooks from an older FruitBasket (before hot updates) or another payload (%d of %d sites ours, %d original): restart the game once", ours, NCORE, orig);
+        L("the game has hooks from an older FruitBasket (before 0.2.0: hooks at other addresses) or another payload (%d of %d sites ours, %d original): restart the game once", ours, NCORE, orig);
         g_legacy = 1; stale_write(); return -2; }
     // fresh: every site is original, so our areas are unreferenced: free, or earlier builds of our code
     if (prw(SPRING, cur, SB_N, 0) || !(allz(cur, SB_N) || !memcmp(cur, g_sb, SB_N))) { L("springboard area not free: off"); return -2; }
@@ -1148,12 +1161,6 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
 // (its code ends at 0x805ac04e, its code mapping at 0x805b0000) has 16 KB of zeros no mod uses; rel32 reaches it from
 // eboot code above 0x5b0000. Blocks: 64-aligned, 64 apart, ud2 until their owner writes them, a ledger per game process
 // (<PDIR>/code, so a phoned taking over keeps it). Nothing is freed until the game closes; the same tag gets its block back.
-#define CP_END 0x805ac04eull
-#define CP_LO  0x805ac0c0ull
-#define CP_HI  0x805b0000ull
-#define CP_N   64
-#define CODEF  PDIR "/code"
-static const uint8_t CP_SIG[16] = {0x48,0x83,0x3d,0xc2,0xe0,0x18,0x00,0x00,0x75,0xac,0xeb,0xb6,0x31,0xdb,0xeb,0xe7};   // its last code bytes
 static struct { char tag[32]; uint64_t at; uint32_t len; } g_cp[CP_N];
 static int g_cpn, g_cpok; static pid_t g_cppid = -1;
 #define DP_SIZE 0x10000u
@@ -1171,8 +1178,9 @@ static void cp_save(void) {
 static int cp_used(uint64_t a, uint64_t b) { for (int i = 0; i < g_cpn; i++) if (a < g_cp[i].at + g_cp[i].len + 64 && g_cp[i].at < b + 64) return 1; return 0; }
 static int cp_session(void) {   // the ledger of this game process: 1 = the pool can be used
     if (g_cppid == g_pid) return g_cpok;
+    int mod = cp_module(); if (mod < 0) return 0;   // (not loaded yet: asked again)
     g_cppid = g_pid; g_cpn = 0; g_cpok = 0;
-    uint8_t sig[16]; if (dr(CP_END - 16, sig, 16) || memcmp(sig, CP_SIG, 16)) { L("code space: the game module's code isn't the known build: none to hand out"); return 0; }
+    if (!mod) { L("code space: the game module's code isn't the known build: none to hand out"); return 0; }
     g_cpok = 1;
     char *b = fb_slurp(CODEF, 16384, NULL); int pid = -1;
     if (b && sscanf(b, "pid %d", &pid) == 1 && pid == (int)g_pid)   // (a phoned taking over: the blocks so far)

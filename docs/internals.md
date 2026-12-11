@@ -94,7 +94,7 @@ each hook site (`SITES` in `host.c`). On a mismatch it logs one line and install
 
 ## Updating while the game runs
 
-Each hook site jumps to a fixed springboard entry (`sb.asm`, `spring.inc`, at `0x936b0c0`, 4 × 0x40). The entry
+Each hook site jumps to a fixed springboard entry (`sb.asm`, `spring.inc`, at `0x805ae000`, 4 × 0x40). The entry
 counts the thread in (SBIN), runs the hook's code only while the host has it on (SBEN), and the code jumps back to the
 entry's tail, which counts the thread out and runs the site's displaced instructions. Springboards and sites are
 written once per game and never change after that. Everything behind them can be replaced while the game runs:
@@ -193,17 +193,21 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 A 0.2.0 host keeps 0x3d0–0x420 across a layout reset. An older host taking over in the same game session keeps only
 0x3d0–0x400 and zeroes PhoneExt's and PhoneExt2's GC root slots: going back to an older phoned needs a game restart.
 
-Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
-springboards `0x936b0c0`, WK `0x936b200`, always-on springboard `0x936b9c0`, PP `0x936ba00` (to `0x936bbc0`). The host
-only writes a cave whose area is free or already holds our code. These are eboot addresses (the eboot is mapped at `0x400000`): its code padding, `0x93692dc`–`0x936c000`, is also where
-VI-Patch, GTAVI Unlock FPS and frame generation put their code (their lists use eboot-relative addresses: + `0x400000`).
+Caves: phoned's code is in the top 8 KB of the code space below (`spring.inc`): springboards `0x805ae000`, always-on
+springboard `0x805ae100`, NT `0x805ae200`, G `0x805aea00`, LOAD `0x805af100`, EV `0x805af500`, WK `0x805af600`, PP
+`0x805af700` (to `0x805af8c0`; the rest is room to grow). The host only writes a cave whose area is free or already
+holds our code, and only when that module is the known build. Before 0.2.0 phoned's code was in the eboot's code
+padding (`0x9369b00`–`0x936bbc0`; the eboot is mapped at `0x400000`, its padding is `0x93692dc`–`0x936c000`), which is
+also where VI-Patch, GTAVI Unlock FPS and frame generation put theirs (their lists use eboot-relative addresses:
++ `0x400000`); every one of phoned's caves there overlapped a VI-Patch feature (Gyro aim, Freecam, Custom radio, the
+Lucia swaps). A game hooked at the old addresses keeps its hooks until it restarts; a 0.2.0 phoned waits for that.
 
 ## Code space for apps
 
 Payloads that hook the game themselves don't pick places in that padding: they ask phoned (`fbcode.h`:
 `fb_code_alloc`, header-only, for any payload; `phone_code_alloc` in apps). Its pool is the free end of the game module
 mapped at `0x801a0000`: its code ends at `0x805ac04e` (phoned checks its last 16 bytes), its code mapping at
-`0x805b0000`, ~16 KB nobody uses. It's in rel32 reach of eboot code above `0x5b0000` (`near`: phoned checks).
+`0x805b0000`, ~16 KB nobody uses. Apps get `0x805ac0c0`–`0x805ae000` (~8 KB); phoned's own code is above. It's in rel32 reach of eboot code above `0x5b0000` (`near`: phoned checks).
 
 - `PH_CODE` (tag, len, near) → `PH_CODEACK` (address, status); no registration, any process.
 - Blocks are 64-aligned with 64 bytes between them, and only where the game's bytes are 0 / CC. A new block holds ud2
