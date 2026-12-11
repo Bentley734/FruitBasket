@@ -1901,6 +1901,11 @@ static void host_tick(double t) {   // every 5 s: a newer phoned installed? hand
     if (!newer && g_hostwait) { g_hostwait = 0; stale_write(); }
 }
 
+// A phoned FruitBasket just installed (its package's app.elf is new) takes over while FruitBasket is still installing
+// its own update: putting the built-in FruitBasket app there at the same moment made FruitBasket's save fail
+// ("Couldn't save FruitBasket"). Then it waits STORE_WAIT s and checks again: by then it's usually that same build.
+#define STORE_WAIT 20.0
+static double g_store_at;
 static void sha_hex(const void *b, size_t n, char h[65]) { struct sha256 s; sha256_init(&s); sha256_update(&s, b, n); sha256_hex(&s, h); }
 static void store_ensure(void) {
     char ver[16], have[16] = "", want[65] = "", sha[65], bsha[65], why[48] = "";
@@ -1957,7 +1962,7 @@ int main(void) {
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
     fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code data live\n", strlen(PHONED_VERSION " hot apps nc code data live\n"));   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
-    store_ensure();
+    { struct stat hs; if (!stat(HOSTPKG "/app.elf", &hs) && time(NULL) - hs.st_mtime < 30) { g_store_at = phone_now() + STORE_WAIT; L("just installed: checking the FruitBasket app in %.0f s", STORE_WAIT); } else store_ensure(); }
     guard_load();
     char tok[48]; snprintf(tok, sizeof tok, "phoned %d-%.6f", (int)getpid(), phone_now());
     { FILE *o = fopen(OWNER, "w"); if (o) { fputs(tok, o); fclose(o); } }
@@ -1979,6 +1984,7 @@ int main(void) {
         net_poll(t); apps_timeout(t); apps_write(); PROF(0);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
         host_tick(t); pending_live(t); PROF(1);
+        if (g_store_at && t >= g_store_at) { g_store_at = 0; store_ensure(); }
         if (!ready && t - t0 > 4) { ready = 1;   // started, its apps and boot payloads launched: say so (the PS5's own notification)
             notify(g_guard ? "FruitBasket: the game crashed last time - restart the PS5 before playing" : g_pid > 0 ? "FruitBasket is ready - open the phone" : "FruitBasket is ready - launch the game"); }
         if (t - towner > 1.0) { towner = t; FILE *o = fopen(OWNER, "r"); char b[48] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
