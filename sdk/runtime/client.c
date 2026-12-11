@@ -124,7 +124,7 @@ static uint32_t build_id(void) {   // FNV-1a of the default screen: the same for
 }
 static void send_reg(void) {
     struct ph_reg m; memset(&m, 0, sizeof m); hdr(&m.h, PH_REG, sizeof m);
-    strncpy(m.name, APP_NAME, sizeof m.name - 1); m.glyph = APP_GLYPH; m.nev = APP_NEVENTS; m.card = APP_CARD; m.card_art = APP_CARD_ART; m.screen_size = g_scrsize;
+    strncpy(m.name, APP_NAME, sizeof m.name - 1); strncpy(m.version, APP_VERSION, sizeof m.version - 1); m.glyph = APP_GLYPH; m.nev = APP_NEVENTS; m.card = APP_CARD; m.card_art = APP_CARD_ART; m.screen_size = g_scrsize;
     for (int i = 0; i < APP_NEVENTS; i++) { if (i < PH_MAXEV) m.ev[i] = APP_EVENT_HASH[i]; else m.ev_ext[i - PH_MAXEV] = APP_EVENT_HASH[i]; }
     m.nev = APP_NEVENTS < PH_MAXEV ? APP_NEVENTS : PH_MAXEV; m.nev_ext = APP_NEVENTS > PH_MAXEV ? APP_NEVENTS - PH_MAXEV : 0;
     m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = (g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0) | (APP_TAGGED ? PH_REG_TAGGED : 0);

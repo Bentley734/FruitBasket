@@ -332,6 +332,7 @@ static uint32_t session_new(void) { uint32_t v = (uint32_t)(phone_now() * 1000.0
 struct app {
     int used, ready;                       // ready: the whole screen file arrived
     char slug[24], name[48]; uint32_t token; struct sockaddr_in addr; double heard;
+    char version[16];                      // (from 0.2.0 clients; else empty)
     uint8_t glyph, nev, card, card_art, card_hotkey, card_off; uint32_t ev[PH_MAXEV_ALL], id;   // nev: with the extension
     uint32_t ssize, sgot; uint8_t *screen, *got;   // screen files (pages, concatenated) + which chunks arrived
     int npages, tabs, single; uint32_t poff[PH_MAXPAGES], psz[PH_MAXPAGES];
@@ -1051,13 +1052,13 @@ static void launch_note(const char *slug, int stopped);
 static char g_was[24]; static double g_wast;
 static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static void vpage_force(void);
-// phoned/apps: the apps registered now, "<slug>\t<name>" a line (FruitBasket's Installed lists those with no install
+// phoned/apps: the apps registered now, "<slug>\t<name>\t<version>" a line (FruitBasket's Installed lists those with no install
 // folder too: an app sent straight to the ELF loader). Rewritten when the list changes.
 static int g_appsdirty = 1;
 static void apps_write(void) {
     if (!g_appsdirty) return; g_appsdirty = 0;
-    char b[PH_MAXAPPS * 80]; int n = 0;
-    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) n += snprintf(b + n, sizeof b - n, "%s\t%s\n", A[k].slug, A[k].name);
+    char b[PH_MAXAPPS * 128]; int n = 0;   // (a line: at most 24 + 48 + 16 + 3)
+    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) n += snprintf(b + n, sizeof b - n, "%s\t%s\t%s\n", A[k].slug, A[k].name, A[k].version);
     if (fb_put(PDIR "/apps", b, (size_t)n)) g_appsdirty = 1;
 }
 static void app_drop(int k, const char *why) {
@@ -1089,7 +1090,8 @@ static void net_poll(double t) {
             a = &A[k]; memset(a, 0, sizeof *a);
             a->used = 1; g_appsdirty = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
             a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; a->tagged = !!(m.r.flags & PH_REG_TAGGED); memcpy(a->ev, m.r.ev, sizeof m.r.ev);
-            if (n >= (ssize_t)sizeof(struct ph_reg) && m.r.nev == PH_MAXEV && m.r.nev_ext <= PH_MAXEV_ALL - PH_MAXEV) {   // events 32..
+            if (n >= (ssize_t)sizeof(struct ph_reg)) { memcpy(a->version, m.r.version, sizeof a->version); a->version[sizeof a->version - 1] = 0; }
+            if (n >= (ssize_t)offsetof(struct ph_reg, version) && m.r.nev == PH_MAXEV && m.r.nev_ext <= PH_MAXEV_ALL - PH_MAXEV) {   // events 32..
                 memcpy(a->ev + PH_MAXEV, m.r.ev_ext, m.r.nev_ext * 4); a->nev = PH_MAXEV + m.r.nev_ext; }
             a->id = 0x1000 + (uint32_t)a->glyph * 0x40 + (uint32_t)k;   // the framework tile shows glyph (id - 0x1000) / 0x40
             a->npages = m.r.npages >= 1 && m.r.npages <= PH_MAXPAGES ? m.r.npages : 1; a->single = m.r.flags & PH_REG_SINGLE; a->tabs = a->single ? m.r.tabs : m.r.tabs <= a->npages ? m.r.tabs : 0; { uint32_t o = 0;

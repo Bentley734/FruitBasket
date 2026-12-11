@@ -48,7 +48,7 @@
 
 struct pkg { char slug[24], name[48], version[16], date[16], desc[96], changes[128], file[160], sha[65], icon[160], kind[12], depends[96], start[8], stop[8], restart[12], running[128]; uint32_t size; int src; };   // kind: "payload" or an app
 struct src { char url[200], shown[200], name[48]; int err; };   // url: what is fetched; shown: as written
-struct inst { char slug[24], name[48], version[16], depends[96], running[128]; uint32_t size; int payload, sent; };   // sent: running, no install folder (phoned/apps)
+struct inst { char slug[24], name[48], version[16], depends[96], running[128]; uint32_t size; int payload, sent; };   // sent: on the phone without an app.elf (sent straight to the ELF loader: phoned/apps); size unknown
 
 // ---- shared with the worker thread (g_mu) ----
 #define VP(v) (*(v) >= '0' && *(v) <= '9' ? "v" : ""), (v)   // "v0.1"; a name (test32) as is
@@ -329,12 +329,12 @@ static void scan_installed(void) {
     {   // apps on the phone with no install folder (sent straight to the ELF loader: make send, a test build): phoned/apps
         char *b = slurp(FB_ROOT "/phoned/apps", 4096), *sv = NULL;
         for (char *l = b ? strtok_r(b, "\n", &sv) : NULL; l && g_ninst < MAXINST; l = strtok_r(NULL, "\n", &sv)) {
-            char *tab = strchr(l, '\t'); if (tab) *tab++ = 0;
+            char *tab = strchr(l, '\t'), *ver = NULL; if (tab) { *tab++ = 0; if ((ver = strchr(tab, '\t'))) *ver++ = 0; }
             if (!l[0] || strlen(l) > 23) continue;
             int have = 0; for (int i = 0; i < g_ninst; i++) if (!strcmp(g_inst[i].slug, l)) have = 1;
             if (have) continue;
             struct inst *in = &g_inst[g_ninst++]; memset(in, 0, sizeof *in); in->sent = 1;
-            copy(in->slug, sizeof in->slug, l); copy(in->name, sizeof in->name, tab && *tab ? tab : l);
+            copy(in->slug, sizeof in->slug, l); copy(in->name, sizeof in->name, tab && *tab ? tab : l); if (ver) copy(in->version, sizeof in->version, ver);
         }
         free(b);
     }
@@ -450,8 +450,8 @@ static void build_view(void) {
     }
     qsort(g_view, g_nview, sizeof *g_view, by_date);
     static struct pkg up[MAXPKG]; int nu = 0, k = 0;   // as Cydia's Changes: the updates for installed apps first
-    for (int i = 0; i < g_nview; i++) { const struct inst *in = installed(g_view[i].slug); if (in && !in->sent && vercmp(g_view[i].version, in->version) > 0) up[nu++] = g_view[i]; }
-    for (int i = 0; i < g_nview; i++) { const struct inst *in = installed(g_view[i].slug); if (!(in && !in->sent && vercmp(g_view[i].version, in->version) > 0)) up[nu + k++] = g_view[i]; }
+    for (int i = 0; i < g_nview; i++) { const struct inst *in = installed(g_view[i].slug); if (in && vercmp(g_view[i].version, in->version) > 0) up[nu++] = g_view[i]; }
+    for (int i = 0; i < g_nview; i++) { const struct inst *in = installed(g_view[i].slug); if (!(in && vercmp(g_view[i].version, in->version) > 0)) up[nu + k++] = g_view[i]; }
     memcpy(g_view, up, g_nview * sizeof *g_view);
 }
 // ---- text widths (phonekit.app.text_w: the game's font, a little generous): long text ends in "..." at its column ----
@@ -545,12 +545,12 @@ static void render_list(void) {
             const struct pkg *p; const struct inst *in;
             if (g_page == 1) { p = &g_view[k]; in = installed(p->slug); } else { in = &g_inst[g_iv[k]]; p = best(in->slug); }
             g_rowpkg[i] = k; const char *slug = p ? p->slug : in->slug, *deps = in ? deps_of(in) : deps_for(p->slug, p->depends);
-            int newer = in && !in->sent && p && vercmp(p->version, in->version) > 0, up = in && !in->sent && (newer || dep_outdated(deps)), pct = job_pct(slug);
+            int newer = in && p && vercmp(p->version, in->version) > 0, up = in && (newer || dep_outdated(deps)), pct = job_pct(slug);
             copy(l1, sizeof l1, in ? in->name : p->name);
             copy(l2, sizeof l2, p ? (p->desc[0] ? p->desc : p->changes) : "Not in your sources");
             // versions as \x01 ... \x02 (white on the gray line, as code: code() after fit); its payload's too
-            if (newer) snprintf(l3, sizeof l3, "\x01%s%s\x02 \xe2\x86\x92 \x01%s%s\x02", VP(in->version), VP(p->version)); else if (in && in->sent) copy(l3, sizeof l3, "Running \xc2\xb7 not installed"); else snprintf(l3, sizeof l3, "\x01%s%s\x02", VP(in ? in->version : p->version));
-            if (deps[0] && !(in && in->sent)) {
+            if (newer) snprintf(l3, sizeof l3, "\x01%s%s\x02 \xe2\x86\x92 \x01%s%s\x02", VP(in->version), VP(p->version)); else snprintf(l3, sizeof l3, "\x01%s%s\x02", VP(in ? in->version : p->version));
+            if (deps[0]) {
                 char d[96], *sv = NULL; copy(d, sizeof d, deps); const char *s1 = strtok_r(d, ", ", &sv);
                 const struct inst *di = s1 ? installed(s1) : NULL; const struct pkg *dp = s1 ? newest_any(s1) : NULL; size_t o3 = strlen(l3);
                 if (di && dp && vercmp(dp->version, di->version) > 0) snprintf(l3 + o3, sizeof l3 - o3, " \xc2\xb7 + payload \x01%s%s\x02 \xe2\x86\x92 \x01%s%s\x02", VP(di->version), VP(dp->version));
@@ -562,12 +562,12 @@ static void render_list(void) {
             else if (!strcmp(g_fail, slug) && !g_busy) copy(r1, sizeof r1, "Failed");
             else if (in && stale(slug)) { copy(r1, sizeof r1, "Restart"); blue = 1; }   // updated: the game shows it after a restart
             else if (up) { copy(r1, sizeof r1, "Update"); green = 1; }
-            else if (!in || (in->sent && p && g_page == 1)) { copy(r1, sizeof r1, "Get"); blue = 1; }
+            else if (!in) { copy(r1, sizeof r1, "Get"); blue = 1; }
             else if (g_page == 1) copy(r1, sizeof r1, "Installed");
             uint32_t sz = p ? p->size : in->size;
             if (g_page == 1 && p) payload_line(t3, sizeof t3, deps_for(p->slug, p->depends), &sz, NULL);
             else for (int x = 0; x < g_ninst; x++) if (&g_inst[x] != in && has_dep(deps, g_inst[x].slug)) sz += g_inst[x].size;
-            if (!strcmp(p ? p->kind : "", "payload") || (in && in->payload)) copy(r2, sizeof r2, "Payload"); else if (in && in->sent && g_page == 2) copy(r2, sizeof r2, "Running"); else kb(r2, sizeof r2, sz);
+            if (!strcmp(p ? p->kind : "", "payload") || (in && in->payload)) copy(r2, sizeof r2, "Payload"); else if (!sz) r2[0] = 0; else kb(r2, sizeof r2, sz);
             if (g_page == 2) { snprintf(icon[i], sizeof icon[i], FB_APPS "/%s/icon.bc7", in->slug); struct stat ist; if (stat(icon[i], &ist) && p) icon[i][0] = 0; }
             if (!icon[i][0] && p) snprintf(icon[i], sizeof icon[i], ICONS "/%s_%s.bc7", p->slug, p->version);
         } else if (!i && !total) copy(l1, sizeof l1, g_page == 1 ? (g_busy ? "Looking for apps\xe2\x80\xa6" : "No apps yet") : g_page == 2 ? "No apps installed yet" : "No sources");
@@ -603,8 +603,8 @@ static char g_sel[24]; static int g_confirm, g_focusrow;
 static const struct pkg *sel_pkg(void) { const struct pkg *p = best(g_sel); return p ? p : newest_any(g_sel); }
 static int detail_bits(void) {   // INT(2) bits 2-3 the main button, 4 removable, 6 confirm the uninstall
     const struct pkg *p = sel_pkg(); const struct inst *in = installed(g_sel);
-    int main = !p ? 0 : !in || in->sent ? 1 : (vercmp(p->version, in->version) > 0 || dep_outdated(deps_of(in))) ? 2 : 3;
-    int rem = in && !in->sent && strcmp(g_sel, APP_SLUG) && strcmp(g_sel, "phoned") && !g_rm[0];
+    int main = !p ? 0 : !in ? 1 : (vercmp(p->version, in->version) > 0 || dep_outdated(deps_of(in))) ? 2 : 3;
+    int rem = in && strcmp(g_sel, APP_SLUG) && strcmp(g_sel, "phoned") && !g_rm[0];
     return main << 2 | rem << 4 | (rem && g_confirm) << 6;
 }
 __attribute__((unused)) static int body_lines(const char *b) {   // the lines b takes wrapped at BODY_W (words, as the game wraps; codes left out)
@@ -630,9 +630,8 @@ static void render_details(void) {
     kb(sz, sizeof sz, size);
     char src[48] = "", meta[200], line[200]; if (p) { pthread_mutex_lock(&g_mu); if (p->src < g_nsrc) copy(src, sizeof src, g_src[p->src].name); pthread_mutex_unlock(&g_mu); }
     if (in && p && vercmp(p->version, in->version) > 0) snprintf(t, sizeof t, "%s%s \xe2\x86\x92 %s%s", VP(in->version), VP(p->version));
-    else if (in && in->sent) copy(t, sizeof t, p ? "Running \xc2\xb7 not installed (Get installs it)" : "Running \xc2\xb7 sent to the console, not installed");
     else snprintf(t, sizeof t, "%s%s%s", in ? "Installed \xc2\xb7 " : "Version ", VP(in ? in->version : p->version));
-    if (in && in->sent && !p) sz[0] = 0;
+    if (!size) sz[0] = 0;
     // under the name: installed or not, the version, size, source
     snprintf(meta, sizeof meta, "%s%s%s%s%s", t, sz[0] ? " \xc2\xb7 " : "", sz, src[0] || !p ? " \xc2\xb7 " : "", src[0] ? src : !p ? "Not in your sources" : "");
     char st[200]; double st_t; pthread_mutex_lock(&g_mu); copy(st, sizeof st, g_status); st_t = g_status_t; pthread_mutex_unlock(&g_mu);
@@ -726,7 +725,7 @@ static void payload_toggle(void) {   // INCLUDES row: Cross turns its payload of
 static void remove_button(void) {   // Uninstall: the first press asks (the button says "Press again to uninstall")
     const struct inst *in = installed(g_sel);
     copy(g_subject, sizeof g_subject, g_sel);
-    if (!in || in->sent) { g_confirm = 0; status(in ? "Not installed: it runs until the game restarts" : "Not installed"); return; }
+    if (!in) { g_confirm = 0; status("Not installed"); return; }
     if (!strcmp(in->slug, APP_SLUG)) { status("FruitBasket can't remove itself"); return; }
     if (g_rm[0]) { status("Wait for %s to be removed", g_rmname); return; }
     if (!g_confirm) { g_confirm = 1; return; }
@@ -735,7 +734,7 @@ static void remove_button(void) {   // Uninstall: the first press asks (the butt
 
 static int n_updates(void) {   // installed apps with a newer version (or payload) in the lists: the Installed tab's badge
     int n = 0; char l3[96];
-    for (int i = 0; i < g_niv; i++) { const struct inst *in = &g_inst[g_iv[i]]; const struct pkg *p = best(in->slug); int dup = 0; if (in->sent) continue;
+    for (int i = 0; i < g_niv; i++) { const struct inst *in = &g_inst[g_iv[i]]; const struct pkg *p = best(in->slug); int dup = 0;
         payload_line(l3, sizeof l3, deps_of(in), NULL, &dup); if ((p && vercmp(p->version, in->version) > 0) || dup) n++; }
     return n;
 }
@@ -743,7 +742,7 @@ static void update_all(void) {   // Installed's Update All: every app n_updates 
     if (g_busy) { status(g_job_install ? "Wait for %s to finish" : "Wait for the check to finish", g_job.name); return; }
     char l3[96]; int self = -1; g_nall = 0;
     for (int i = 0; i < g_niv && g_nall < (int)(sizeof g_all / sizeof *g_all); i++) {
-        const struct inst *in = &g_inst[g_iv[i]]; const struct pkg *p = best(in->slug); int dup = 0; if (in->sent) continue;
+        const struct inst *in = &g_inst[g_iv[i]]; const struct pkg *p = best(in->slug); int dup = 0;
         payload_line(l3, sizeof l3, deps_of(in), NULL, &dup);
         if (!p || !((vercmp(p->version, in->version) > 0) || dup)) continue;
         if (!strcmp(in->slug, APP_SLUG)) { self = i; continue; }

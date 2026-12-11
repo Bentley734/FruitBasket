@@ -44,7 +44,8 @@ struct ph_hdr { uint8_t type, ver; uint16_t len; uint32_t token; char slug[24]; 
 struct ph_reg { struct ph_hdr h; char name[48]; uint8_t glyph, nev, card, card_art; uint32_t screen_size; uint32_t ev[PH_MAXEV];
                 uint8_t npics, pad[3]; uint32_t build; uint64_t pic_key[PH_MAXPICS]; uint32_t pic_size[PH_MAXPICS]; uint16_t pic_w[PH_MAXPICS], pic_h[PH_MAXPICS]; uint8_t pic_fmt[PH_MAXPICS];
                 uint8_t npages, tabs, flags, pad2; uint32_t page_size[PH_MAXPAGES];   // tabs: L1 / R1 cycle pages 0..tabs-1 (App tab_hotkey; 0: none)
-                uint8_t nev_ext, pad3[3]; uint32_t ev_ext[PH_MAXEV_ALL - PH_MAXEV]; };   // events 32..: appended (an older host reads the part before)
+                uint8_t nev_ext, pad3[3]; uint32_t ev_ext[PH_MAXEV_ALL - PH_MAXEV];   // events 32..: appended (an older host reads the part before)
+                char version[16]; };   // the app's version (layout.py; FruitBasket's Installed: phoned/apps), appended after the events
 #define PH_REG_V3 offsetof(struct ph_reg, nev_ext)   // the registration without the extension (older clients)
 // build: a hash of the app's default screen (its variants share it; 0 = not tracked). The game keeps the first
 // screen of a name it showed for the session: a different build of it later made the game exit (0x8b)

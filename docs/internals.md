@@ -240,8 +240,9 @@ writes build/phoned.version). FruitBasket installs it to `apps/phoned/` like any
 A phoned hands over to a newer installed one (sends it to the ELF loader, exits when it writes `phoned/owner`): at start,
 so an old ELF sent at boot runs the newest; after an install, once the game isn't running. One that doesn't take over in
 10 s goes to `phoned/bad` and isn't tried again. `Restart: required` also shows a PS5 notification when it's installed
-mid-game. `phoned/apps` lists the apps registered right now (`slug<TAB>name`): FruitBasket's Installed adds the ones
-with no install folder (sent straight to the ELF loader). `phoned/stale` lists what waits for a restart (apps kept on an old screen, `phoned`); FruitBasket shows
+mid-game. `phoned/apps` lists the apps registered right now (`slug<TAB>name<TAB>version`, the version from 0.2 apps). FruitBasket's
+Installed lists those with no `app.elf` (sent straight to the ELF loader) like any other: Uninstall stops it and removes
+its folder. `phoned/stale` lists what waits for a restart (apps kept on an old screen, `phoned`); FruitBasket shows
 **Restart** on those rows and the reason on their page. `phoned/version`: the running phoned's version, then `hot` (a newer phoned takes over while the game runs) and `apps` (app updates show at once, FruitBasket's own once you leave it): FruitBasket's update texts.
 
 FruitBasket's own Includes is FruitBasket system (phoned): no switch; an update shows on FruitBasket's row and its
