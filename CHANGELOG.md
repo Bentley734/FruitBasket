@@ -19,6 +19,9 @@
 - apps that use 0.2 stuff show a "needs FruitBasket 0.2.0" screen on older phoned instead of breaking
 - native calls with the phone closed (NCREQ 4, pinned to a script with NCSID), see docs/internals.md
 
+**Home screen card**
+- song title uses the whole width now, smaller skip / play buttons sit next to the subtitle, thinner progress bar
+
 **FruitBasket app**
 - Installed shows every app on the phone, incl. ones sent straight to the console (`make send`, test builds). They act like any other installed app, Uninstall stops + removes them
 - FruityFish radio is now FruityMusic radio (same package, updates in place)
