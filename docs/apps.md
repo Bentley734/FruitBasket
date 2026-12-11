@@ -225,6 +225,10 @@ The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 A payload (an ELF without a phone app) goes in `repo/*.json` (`make repo`; fields in `sdk/tools/repo.py`). An app lists
 it in `depends`; FruitBasket shows it under the app's Includes, with an on/off switch.
 
+An app or payload released on its own GitHub repo goes in `repo/mirrors.json`: `"asset"` names a payload's ELF,
+`"app"` a phone app's ELF (the release also carries its `app.json` and `icon.bc7`). FruitBasket-repo adds each one's
+latest release by itself: hourly, or at once when the release sends it a `repository_dispatch` of type `release`.
+
 | Field | |
 |---|---|
 | `start` | `boot`: before the game (from the next boot); `game`: with each game session; else at install |

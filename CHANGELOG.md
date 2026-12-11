@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- **The store updates itself.** Apps and payloads released on GitHub (FruityMusic, ps5-mvfg) reach FruitBasket-repo on their own: hourly, or right away when their release asks. Phone apps work too now, not just payloads
+- FruityMusic comes from its GitHub release instead of a local build, so the store and the release serve the same files
+
 ## 0.2.0
 
 ### Added
