@@ -445,9 +445,23 @@ static unsigned pp_mask(int ps) {   // HCORE, and H_PP when its site is ours wit
     uint8_t c[SB2_N]; if (prw(SPRING2, c, SB2_N, 0) || memcmp(c, g_sb2, SB2_N)) { L("always-on hook: the game's springboard is another build's: left as it is until a game restart"); return HCORE; }
     return HALL;
 }
+// The app screen the earlier phoned had in TAB[3] (the app the phone shows, or showed last): matched with phoned/seen to
+// the app's slug (onscr_match), which is made the active app again once it registers with this phoned. An older phoned
+// (0.2.0) hands nothing over: FruitBasket's own update page stayed on screen with no active app here, so its values
+// (Circle greyed while it installed) and page changes went nowhere and the phone was stuck in it
+static uint8_t *g_onscr; static uint32_t g_onscrn;
+static void onscr_keep(void) {
+    free(g_onscr); g_onscr = NULL; g_onscrn = 0;
+    uint8_t e[0x40]; uint64_t b = rq(BUF); if (rdw(NTAB) != 4 || !b || dr(TAB + 0x40 * 3, e, sizeof e)) return;
+    uint32_t ns; uint64_t off; memcpy(&ns, e + 4, 4); memcpy(&off, e + 8, 8);
+    if (!ns || ns > 512 * 1024 || !(g_onscr = malloc(ns))) return;
+    if (dr(b + off, g_onscr, ns)) { free(g_onscr); g_onscr = NULL; return; }
+    g_onscrn = ns;
+}
 static int adopt(void) {   // every site jumps to our springboards: an earlier phoned's hooks this session
     uint8_t cur[SB_N]; static int tries;
     if (prw(SPRING, cur, SB_N, 0)) return -1;
+    onscr_keep();
     if (memcmp(cur, g_sb, SB_N)) { L("the game's hook springboards are another build's: this phoned's hooks wait for a game restart"); g_legacy = 1; stale_write(); return -2; }
     int ps = pp_site(); unsigned mask = pp_mask(ps);
     unsigned upd = 0; int relayout = rdw(CTLVER) != CTL_LAYOUT;
@@ -1122,6 +1136,44 @@ static void launch_note(const char *slug, int stopped);
 // the app on screen restarted (e.g. FruitBasket reinstalling itself): its old screen stays shown, so when it is back it
 // is the active app again (else page changes and Circle went nowhere and the phone was stuck on that page)
 static char g_was[24]; static double g_wast;
+static int g_wasto;   // g_was came from a takeover: the screen is ours again too
+static void onscr_match(void) {   // after seen_load: whose screen was it
+    if (!g_onscr) return;
+    for (int i = 0; i < PH_MAXAPPS; i++) { struct seen *e = &g_seen[i];
+        if (!e->screen || e->npages < 1 || e->psz[0] != g_onscrn || e->poff[0] + e->psz[0] > e->ssize || memcmp(e->screen + e->poff[0], g_onscr, g_onscrn)) continue;
+        memcpy(g_was, e->slug, sizeof g_was); g_was[sizeof g_was - 1] = 0; g_wast = phone_now(); g_wasto = 1;
+        L("app %s had the phone's app screen when this phoned took over: it is the active app again once it registers", g_was); break; }
+    free(g_onscr); g_onscr = NULL; g_onscrn = 0;
+}
+// phoned/ids: "<slug>\t<id>" a line, every app's last id: an app gets its id again (a phoned taking over mid-game: the
+// game's open screen and home grid keep the ids they were given). Kept across restarts; best effort (the slot taken)
+#define IDSF PDIR "/ids"
+static struct { char slug[24]; uint32_t id; } g_ids[32]; static int g_nids;
+static void ids_load(void) {
+    size_t n = 0; char *b = fb_slurp(IDSF, 8192, &n); if (!b) return;
+    for (char *l = b, *nl; l && *l && g_nids < 32; l = nl) { nl = strchr(l, '\n'); if (nl) *nl++ = 0;
+        char *tb = strchr(l, '\t'); if (!tb) continue; *tb = 0;
+        if (!*l || strlen(l) >= sizeof g_ids[0].slug) continue;
+        strcpy(g_ids[g_nids].slug, l); g_ids[g_nids++].id = (uint32_t)strtoul(tb + 1, NULL, 16); }
+    free(b);
+}
+static int ids_slot(const char *slug, unsigned glyph) {   // the free slot that gives slug its last id; else a free slot no other app had
+    for (int i = 0; i < g_nids; i++) if (!strcmp(g_ids[i].slug, slug)) { uint32_t id = g_ids[i].id;
+        if (id >= 0x1000 && (id - 0x1000) / 0x40 == glyph && (id - 0x1000) % 0x40 < PH_MAXAPPS && !A[(id - 0x1000) % 0x40].used) return (int)((id - 0x1000) % 0x40);
+        break; }
+    for (int k = 0; k < PH_MAXAPPS; k++) { if (A[k].used) continue; int other = 0;
+        for (int i = 0; i < g_nids; i++) if (strcmp(g_ids[i].slug, slug) && g_ids[i].id >= 0x1000 && (g_ids[i].id - 0x1000) % 0x40 == (uint32_t)k) other = 1;
+        if (!other) return k; }
+    return -1;
+}
+static void ids_note(const char *slug, uint32_t id) {
+    int i = 0; while (i < g_nids && strcmp(g_ids[i].slug, slug)) i++;
+    if (i < g_nids && g_ids[i].id == id) return;
+    if (i == g_nids) { if (g_nids == 32) return; g_nids++; strncpy(g_ids[i].slug, slug, sizeof g_ids[i].slug - 1); }
+    g_ids[i].id = id;
+    char b[32 * 40]; int n = 0; for (int j = 0; j < g_nids; j++) n += snprintf(b + n, sizeof b - n, "%s\t%x\n", g_ids[j].slug, g_ids[j].id);
+    fb_put(IDSF, b, (size_t)n);
+}
 static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static void vpage_force(void);
 // phoned/apps: the apps registered now, "<slug>\t<name>\t<version>" a line (FruitBasket's Installed lists those with no install
@@ -1420,7 +1472,7 @@ static void net_poll(double t) {
             if (stg && stg->used && stg->token == m.h.token) { stg->heard = t; stg->addr = from; reply(stg, &from, PH_ACK, stg->slug, stg->token); continue; }
             if (a && !a->ready) { app_drop(k, "re-registered"); a = stg = NULL; }   // (not shown yet: nothing to keep)
             if (stg) stage_free(stg);
-            else { k = 0; while (k < PH_MAXAPPS && A[k].used) k++; }
+            else { k = ids_slot(m.h.slug, m.r.glyph < NGLYPHS ? m.r.glyph : 0); if (k < 0) { k = 0; while (k < PH_MAXAPPS && A[k].used) k++; } }
             if ((!stg && k == PH_MAXAPPS) || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
             a = stg ? stg : &A[k]; memset(a, 0, sizeof *a);
             if (stg) L("app %s registers again: shown as it was until its new screen is in", m.h.slug);
@@ -1430,6 +1482,7 @@ static void net_poll(double t) {
             if (n >= (ssize_t)offsetof(struct ph_reg, version) && m.r.nev == PH_MAXEV && m.r.nev_ext <= PH_MAXEV_ALL - PH_MAXEV) {   // events 32..
                 memcpy(a->ev + PH_MAXEV, m.r.ev_ext, m.r.nev_ext * 4); a->nev = PH_MAXEV + m.r.nev_ext; }
             a->id = 0x1000 + (uint32_t)a->glyph * 0x40 + (uint32_t)k;   // the framework tile shows glyph (id - 0x1000) / 0x40
+            ids_note(a->slug, a->id);
             a->npages = m.r.npages >= 1 && m.r.npages <= PH_MAXPAGES ? m.r.npages : 1; a->single = m.r.flags & PH_REG_SINGLE; a->tabs = a->single ? m.r.tabs : m.r.tabs <= a->npages ? m.r.tabs : 0; { uint32_t o = 0;
                 for (int i = 0; i < a->npages; i++) { a->poff[i] = o; a->psz[i] = a->npages == 1 ? m.r.screen_size : m.r.page_size[i]; o += a->psz[i]; }
                 if (o != m.r.screen_size) { L("app %s refused (page sizes)", m.h.slug); memset(a, 0, sizeof *a); continue; } }
@@ -1472,7 +1525,8 @@ static void net_poll(double t) {
                 if (!a->got[m.s.off / PH_CHUNK]) { a->got[m.s.off / PH_CHUNK] = 1; a->sgot += m.s.n; }
                 if (a->sgot == a->ssize) { a->ready = 1; g_gdirty = 1; L("app %s ready (screen complete)", a->slug); card_update();
                     if (g_active < 0 && g_was[0] && !strncmp(g_was, a->slug, 24) && phone_now() - g_wast < 60) {
-                        g_was[0] = 0; int pg = g_vpage; set_active((int)(a - A)); g_vpage = pg; vpage_force(); L("app %s: back, still on screen (page %d)", a->slug, pg); } }
+                        g_was[0] = 0; int pg = g_vpage; set_active((int)(a - A)); g_vpage = pg; vpage_force(); L("app %s: back, still on screen (page %d)", a->slug, pg);
+                        if (g_wasto) { g_wasto = 0; g_inapp = 1; g_focus = 1; set_int(3, 1); screen_switch((int)(a - A)); } } }
             }
             break;
         case PH_INT: if (m.i.i == PH_I_CARD_HOTKEY) { if (a->card_hotkey != (m.i.v != 0)) L("app %s: Triangle %s", a->slug, m.i.v ? "opens it" : "off");   // (resent with every registration)
@@ -1966,6 +2020,7 @@ int main(void) {
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
     fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code data live\n", strlen(PHONED_VERSION " hot apps nc code data live\n"));   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
+    ids_load();
     { struct stat hs; if (!stat(HOSTPKG "/app.elf", &hs) && time(NULL) - hs.st_mtime < 30) { g_store_at = phone_now() + STORE_WAIT; L("just installed: checking the FruitBasket app in %.0f s", STORE_WAIT); } else store_ensure(); }
     guard_load();
     char tok[48]; snprintf(tok, sizeof tok, "phoned %d-%.6f", (int)getpid(), phone_now());
@@ -2020,7 +2075,7 @@ int main(void) {
         if (g_pid < 0) continue;
         if (state == 0) {
             int r = install();
-            if (r == 0) { state = 1; eseen = rdw(EIDX); wseen = 0; memset(hits, 0, sizeof hits); seen_load(); }
+            if (r == 0) { state = 1; eseen = rdw(EIDX); wseen = 0; memset(hits, 0, sizeof hits); seen_load(); onscr_match(); }
             else if (r == -2) state = 4;
             continue;
         }
