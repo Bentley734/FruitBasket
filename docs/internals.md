@@ -134,6 +134,11 @@ FruitBasket's own update: 3 s after you leave FruitBasket the host sends the new
 the owner token, the old run exits, and it re-registers in one step like any updated app. (Stopping the old run first
 emptied the app list for ~2 s while FruitBasket's screen was still loaded, which crashed the game once.)
 
+An app registering again while it is shown (a restart, its Needs screen, an update) keeps its tile and its screen: the
+new registration is staged (`g_stage`) and replaces the old one in the same slot once its screen is complete
+(`stage_swap`). Dropping it first emptied its tile and screen entry for a moment, and with the phone opening right
+then the game crashed (FruityMusic's radio restarting). The old run is not timed out while its replacement is staged.
+
 Still needs a game restart: the framework UI edits (the game loads those files once).
 
 ## Native calls

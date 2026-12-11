@@ -1088,12 +1088,39 @@ static void apps_write(void) {
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) n += snprintf(b + n, sizeof b - n, "%s\t%s\t%s\n", A[k].slug, A[k].name, A[k].version);
     if (fb_put(PDIR "/apps", b, (size_t)n)) g_appsdirty = 1;
 }
+// An app registering again (a restart, its Needs screen, an update) while it is shown: the new registration is staged
+// here and replaces it in place once its screen is complete. Dropping it first took its tile off the phone and its
+// screen entry away for a moment; with the phone opening right then the game crashed (FruityMusic's radio restarting,
+// and FruitBasket's own updates before)
+static struct app g_stage[PH_MAXAPPS];
+static void stage_free(struct app *s) {
+    if (!s->used) return;
+    for (int i = 0; i < s->npics; i++) { free(s->pic[i].data); free(s->pic[i].got); free(s->pic[i].orig); free(s->pic[i].stage); }
+    free(s->screen); free(s->own); free(s->got); memset(s, 0, sizeof *s);
+}
+static void pics_release(struct app *a);
+static void set_active(int k);
+static void screen_switch(int k);
+static void stage_swap(int k) {   // the staged registration replaces app k: same slot, same tile, its screen shown next
+    struct app *o = &A[k], *s = &g_stage[k];
+    for (int i = 0; i < o->npics; i++) for (int j = 0; j < s->npics; j++)   // a texture both builds use: the new picture takes it (and its original pixels)
+        if (s->pic[j].key == o->pic[i].key && !s->pic[j].orig) { s->pic[j].orig = o->pic[i].orig; o->pic[i].orig = NULL; break; }
+    pics_release(o);
+    int act = g_active == k, tab = g_tab3 >= 0 && g_tab3 / 16 == k;
+    free(o->screen); free(o->own); free(o->got);
+    *o = *s; memset(s, 0, sizeof *s);
+    g_appsdirty = 1; g_gdirty = 1;
+    L("app %s: its new registration is complete: it replaces the old one in place", o->slug);
+    if (act) { int pg = g_vpage; g_active = -1; set_active(k); g_vpage = pg; vpage_force(); }
+    if (tab) { g_tab3 = -2; screen_switch(k); }
+    card_update();
+}
 static void app_drop(int k, const char *why) {
     struct app *a = &A[k]; if (!a->used) return;
     g_appsdirty = 1;
     char a_slug[24]; memcpy(a_slug, a->slug, sizeof a_slug);
     L("app %s removed (%s)", a->slug, why); launch_note(a->slug, !strcmp(why, "stopped"));
-    pics_release(a);
+    pics_release(a); stage_free(&g_stage[k]);
     free(a->screen); free(a->own); free(a->got); memset(a, 0, sizeof *a);
     if (g_active == k) { g_active = -1; g_focus = 0; set_int(3, 0); memcpy(g_was, a_slug, sizeof g_was); g_wast = phone_now(); }
     if (g_tab3 >= 0 && g_tab3 / 16 == k) screen_switch(-1);
@@ -1101,6 +1128,20 @@ static void app_drop(int k, const char *why) {
 }
 static void vpage_set(int n, const char *why);
 static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && !strncmp(A[k].slug, slug, 24)) return &A[k]; return NULL; }
+static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // a piece of one of the app's pictures
+    if (mp->idx < a->npics) { struct pic *p = &a->pic[mp->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+                if (mp->gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
+                    p->gen = mp->gen; memset(p->got, 0, nch); p->ngot = 0;
+                    if (p->done && !p->stage) p->stage = malloc(p->size);
+                }
+                uint8_t *dst = p->done ? p->stage : p->data;
+                if (dst && p->ngot < nch && mp->off % PH_CHUNK == 0 && mp->n <= PH_CHUNK && mp->off + mp->n <= p->size && n >= (ssize_t)(offsetof(struct ph_pic, data) + mp->n)) {
+                    memcpy(dst + mp->off, mp->data, mp->n);
+                    if (!p->got[mp->off / PH_CHUNK]) { p->got[mp->off / PH_CHUNK] = 1; p->ngot++; }
+                    if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
+                    else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
+                } }
+}
 static void net_poll(double t) {
     union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
@@ -1111,11 +1152,15 @@ static void net_poll(double t) {
         struct app *a = app_find(m.h.slug);
         if (m.h.type == PH_REG && n >= (ssize_t)PH_REG_V3) {
             if (a && a->token == m.h.token) { a->heard = t; a->addr = from; reply(a, &from, PH_ACK, a->slug, a->token); continue; }
-            if (a) app_drop((int)(a - A), "re-registered");
-            int k = 0; while (k < PH_MAXAPPS && A[k].used) k++;
-            if (k == PH_MAXAPPS || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
-            a = &A[k]; memset(a, 0, sizeof *a);
-            a->used = 1; g_appsdirty = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
+            struct app *stg = a ? &g_stage[a - A] : NULL; int k = a ? (int)(a - A) : 0;
+            if (stg && stg->used && stg->token == m.h.token) { stg->heard = t; stg->addr = from; reply(stg, &from, PH_ACK, stg->slug, stg->token); continue; }
+            if (a && !a->ready) { app_drop(k, "re-registered"); a = stg = NULL; }   // (not shown yet: nothing to keep)
+            if (stg) stage_free(stg);
+            else { k = 0; while (k < PH_MAXAPPS && A[k].used) k++; }
+            if ((!stg && k == PH_MAXAPPS) || !m.r.screen_size || m.r.screen_size > 512 * 1024 || m.r.nev > PH_MAXEV || m.r.glyph >= NGLYPHS) { L("app %s refused", m.h.slug); continue; }
+            a = stg ? stg : &A[k]; memset(a, 0, sizeof *a);
+            if (stg) L("app %s registers again: shown as it was until its new screen is in", m.h.slug);
+            a->used = 1; if (!stg) g_appsdirty = 1; strncpy(a->slug, m.h.slug, sizeof a->slug - 1); memcpy(a->name, m.r.name, sizeof a->name); a->name[sizeof a->name - 1] = 0;
             a->token = m.h.token; a->addr = from; a->heard = t; a->glyph = m.r.glyph; a->nev = m.r.nev; a->card = m.r.card; a->card_art = m.r.card_art <= NGLYPHS ? m.r.card_art : 0; a->build = m.r.build; a->tagged = !!(m.r.flags & PH_REG_TAGGED); memcpy(a->ev, m.r.ev, sizeof m.r.ev);
             if (n >= (ssize_t)sizeof(struct ph_reg)) { memcpy(a->version, m.r.version, sizeof a->version); a->version[sizeof a->version - 1] = 0; }
             if (n >= (ssize_t)offsetof(struct ph_reg, version) && m.r.nev == PH_MAXEV && m.r.nev_ext <= PH_MAXEV_ALL - PH_MAXEV) {   // events 32..
@@ -1125,7 +1170,7 @@ static void net_poll(double t) {
                 for (int i = 0; i < a->npages; i++) { a->poff[i] = o; a->psz[i] = a->npages == 1 ? m.r.screen_size : m.r.page_size[i]; o += a->psz[i]; }
                 if (o != m.r.screen_size) { L("app %s refused (page sizes)", m.h.slug); memset(a, 0, sizeof *a); continue; } }
             a->ssize = m.r.screen_size; a->screen = malloc(a->ssize); a->got = calloc((a->ssize + PH_CHUNK - 1) / PH_CHUNK, 1);
-            if (!a->screen || !a->got) { app_drop(k, "out of memory"); continue; }
+            if (!a->screen || !a->got) { if (stg) stage_free(stg); else app_drop(k, "out of memory"); continue; }
             for (int i = 0; i < m.r.npics && i < PH_MAXPICS; i++) {
                 struct pic *p = &a->pic[a->npics];
                 if (!m.r.pic_size[i] || m.r.pic_size[i] > PH_PICMAX) { L("app %s: picture %d refused (size %u)", a->slug, i, m.r.pic_size[i]); break; }   // (the ones after it too: their indexes)
@@ -1136,6 +1181,23 @@ static void net_poll(double t) {
             }
             L("app %s (%s) registered: id %x, glyph %u, %u events, screen %u bytes, %d pictures", a->slug, a->name, a->id, a->glyph, a->nev, a->ssize, a->npics);
             reply(a, &from, PH_ACK, a->slug, a->token); continue;
+        }
+        if (a && a->token != m.h.token && g_stage[a - A].used && g_stage[a - A].token == m.h.token) {   // the staged registration's messages
+            int k = (int)(a - A); struct app *s = &g_stage[k]; s->heard = t; s->addr = from;
+            switch (m.h.type) {
+            case PH_SCR:
+                if (m.s.off % PH_CHUNK == 0 && m.s.n <= PH_CHUNK && m.s.off + m.s.n <= s->ssize && n >= (ssize_t)(offsetof(struct ph_scr, data) + m.s.n)) {
+                    memcpy(s->screen + m.s.off, m.s.data, m.s.n);
+                    if (!s->got[m.s.off / PH_CHUNK]) { s->got[m.s.off / PH_CHUNK] = 1; s->sgot += m.s.n; }
+                    if (s->sgot == s->ssize) { s->ready = 1; L("app %s ready (screen complete)", s->slug); stage_swap(k); } }
+                break;
+            case PH_INT: if (m.i.i == PH_I_CARD_HOTKEY) s->card_hotkey = m.i.v != 0; else if (m.i.i == PH_I_CARD_SHOW) s->card_off = !m.i.v; else if (m.i.i < PH_INTS) s->iv[m.i.i] = m.i.v; break;
+            case PH_TEXT: if (m.x.i < PH_TEXTS) { m.x.s[PH_TEXTLEN - 1] = 0; memcpy(s->tv[m.x.i], m.x.s, PH_TEXTLEN); } break;
+            case PH_PIC: pic_chunk(s, &m.p, n); break;
+            case PH_PING: reply(s, &from, PH_ACK, s->slug, s->token); break;
+            case PH_BYE: stage_free(s); break;
+            }
+            continue;
         }
         if (!a || a->token != m.h.token) { if (m.h.type != PH_BYE) reply(NULL, &from, PH_RESET, m.h.slug, m.h.token); continue; }
         a->heard = t; a->addr = from;
@@ -1158,25 +1220,16 @@ static void net_poll(double t) {
             else if (m.i.i < PH_INTS) { a->iv[m.i.i] = m.i.v; if (g_active == (int)(a - A) && !(a->single && ISLOT(m.i.i) == 9)) set_int(ISLOT(m.i.i), m.i.v); if (g_card == (int)(a - A)) card_update(); } break;
         case PH_TEXT: if (m.x.i < PH_TEXTS) { m.x.s[PH_TEXTLEN - 1] = 0; memcpy(a->tv[m.x.i], m.x.s, PH_TEXTLEN); if (g_active == (int)(a - A)) set_text(TSLOT(m.x.i), m.x.s);
                 if (g_card == (int)(a - A)) card_update(); } break;
-        case PH_PIC: if (m.p.idx < a->npics) { struct pic *p = &a->pic[m.p.idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
-                if (m.p.gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
-                    p->gen = m.p.gen; memset(p->got, 0, nch); p->ngot = 0;
-                    if (p->done && !p->stage) p->stage = malloc(p->size);
-                }
-                uint8_t *dst = p->done ? p->stage : p->data;
-                if (dst && p->ngot < nch && m.p.off % PH_CHUNK == 0 && m.p.n <= PH_CHUNK && m.p.off + m.p.n <= p->size && n >= (ssize_t)(offsetof(struct ph_pic, data) + m.p.n)) {
-                    memcpy(dst + m.p.off, m.p.data, m.p.n);
-                    if (!p->got[m.p.off / PH_CHUNK]) { p->got[m.p.off / PH_CHUNK] = 1; p->ngot++; }
-                    if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, m.p.idx, p->size); }
-                    else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
-                } } break;
+        case PH_PIC: pic_chunk(a, &m.p, n); break;
         case PH_PING: reply(a, &from, PH_ACK, a->slug, a->token); break;
         case PH_BYE: app_drop((int)(a - A), "stopped"); break;
         }
     }
 }
 static void apps_timeout(double t) {
-    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && t - A[k].heard > PH_TIMEOUT) app_drop(k, "no heartbeat");
+    for (int k = 0; k < PH_MAXAPPS; k++) {
+        if (g_stage[k].used && t - g_stage[k].heard > PH_TIMEOUT) { L("app %s: its new registration went quiet", g_stage[k].slug); stage_free(&g_stage[k]); }
+        if (A[k].used && !g_stage[k].used && t - A[k].heard > PH_TIMEOUT) app_drop(k, "no heartbeat"); }   // (the old run of an app registering again: kept until the new one is in)
 }
 static void send_event(struct app *a, int ev) {
     struct ph_event m; memset(&m, 0, sizeof m);

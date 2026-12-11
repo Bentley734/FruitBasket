@@ -30,6 +30,7 @@
 - two apps whose pictures picked the same texture (FruityMusic + FruitBasket) both show their own now, instead of the second app losing all its pictures
 - uninstalling an app with the phone open: its leftover tile doesn't open some other app anymore (it's gone next time the phone opens)
 - "app area full" after a bunch of app updates in one session (blank app until restart): phoned moves to a fresh buffer instead
+- crash when an app restarted right as you opened the phone (its tile + screen vanished for a sec). Now the old one stays until the new one is ready
 - crash guard kicks in after 2 crashes in a row (`phoned/unguard` lifts it)
 
 ## 0.1
