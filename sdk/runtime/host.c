@@ -1763,8 +1763,7 @@ static int payload_update(const char *slug, const char *name, const char *elf, c
     int live = !strcmp(upd, "live"), kill_ = !strcmp(stop, "kill"), clean = !strcmp(stop, "clean"), take = !strcmp(upd, "takeover") || (live && !kill_ && !clean);
     char msg[128];
     if (!take && !kill_ && !clean) {
-        L("payload %s: a new build is installed (sha %.8s -> %.8s); it can't be stopped (no \"stop\" in app.json): it starts after a restart", slug, l->was, l->now); l->upd = UPD_NEVER;
-        snprintf(msg, sizeof msg, "%s updated: restart the PS5 to finish the update", name); notify(msg); return 0;
+        L("payload %s: a new build is installed (sha %.8s -> %.8s); it can't be stopped (no \"stop\" in app.json): it starts the next time it's sent", slug, l->was, l->now); l->upd = UPD_NEVER; return 0;   // (no notice: nothing the player can do)
     }
     if (g_pid > 0 && !live) {
         if (l->upd != UPD_GAME) {

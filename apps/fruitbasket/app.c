@@ -251,7 +251,7 @@ static int install_one(const struct pkg *p) {   // 0: installed
     if (!strcmp(p->kind, "payload")) {   // phoned starts it once a boot (<dir>/booted); "boot": not mid-game, from the next boot on
         // (already running - sent by hand, or by an older install: only the package is new; launch() is 0 when sent)
         // (phoned sees app.elf changed under the running copy: it restarts it once the game isn't running - host.c payload_update)
-        if (fb_running(p->running)) { status("%s %s installed \xc2\xb7 %s", p->name, p->version, live_payload(p->update) ? "it updates now" : p->stop[0] || p->update[0] ? "close the game to finish" : "restart the PS5 to finish"); return 0; }
+        if (fb_running(p->running)) { status("%s %s installed \xc2\xb7 %s", p->name, p->version, live_payload(p->update) ? "it updates now" : p->stop[0] || p->update[0] ? "close the game to finish" : "it updates the next time it starts"); return 0; }
         if (strcmp(p->start, "boot") && !launch(path)) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", fb_boot_time()); snprintf(jp, sizeof jp, "%s/booted", dir); put(jp, t, (size_t)n); fb_started_put(dir, path, h); }
         return 0;
     }
@@ -524,7 +524,7 @@ static const char *start_text(const char *start) {   // when a payload loads (re
     return !strcmp(start, "game") ? "Starts with the game" : !strcmp(start, "boot") ? "Loads before the game starts" : "Loads at once";
 }
 static const char *update_text(const char *upd, const char *stop) {   // when a new build replaces a running payload (repo Update / Stop)
-    return live_payload(upd) ? "Updates while you play" : !strcmp(upd, "takeover") || !strcmp(upd, "live") || !strcmp(stop, "clean") || !strcmp(stop, "kill") ? "Updates when the game closes" : "Updates after a PS5 restart";
+    return live_payload(upd) ? "Updates while you play" : !strcmp(upd, "takeover") || !strcmp(upd, "live") || !strcmp(stop, "clean") || !strcmp(stop, "kill") ? "Updates when the game closes" : "Updates the next time it starts";
 }
 static const char *stop_text(const char *stop) { return !strcmp(stop, "clean") ? "Uninstall stops it" : !strcmp(stop, "kill") ? "Off or uninstall ends it" : "Runs until a restart"; }   // (repo Stop)
 // a payload being removed: its stop file (repo Stop: clean), or ended by name (kill). 1: it stops; 0: it runs on

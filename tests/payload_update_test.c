@@ -72,7 +72,7 @@ int main(void) {
     printf("no stop/update: left until a restart\n");
     write_elf("build F", 1600); memset(&l, 0, sizeof l); kills = sends = 0;
     CHECK(!payload_update("x", "X", elf, "boot", "", "", "name x", 1, &l)); CHECK(l.upd == UPD_NEVER && !kills && !sends);
-    CHECK(strstr(lastnote, "restart the PS5") != NULL);
+    CHECK(notes == 1);   // (no notice for it)
 
     printf("live + clean, game running: stopped and sent again now\n");
     write_elf("build F2", 1700); memset(&l, 0, sizeof l); kills = sends = notes = 0; g_pid = 77; g_now = 200;

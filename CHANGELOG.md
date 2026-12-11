@@ -2,19 +2,14 @@
 
 ## 0.2.1
 
-### Added
-- Some payloads now update while you play, starting with FruityMusic radio
-- A PS5 notification says when an update needs the game closed or a PS5 restart
-- App pages say when an app loads and when it updates
-- New app releases on GitHub reach the store by themselves
-
-### Changed
-- FruitBasket updates no longer need a game restart
-- Apps that need something you don't have only list what's missing
-
-### Fixed
-- Closing an app could leave wrong pictures in the game ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
-- Pictures that stopped loading part-way now finish
+- **FruitBasket updates no longer need a game restart!**
+- Payloads that don't require a game restart can now update while you play
+- Fixed closing an app sometimes leaving the wrong pictures in the game ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
+- When an update does need the game closed, you get a PS5 notification
+- App pages now show when an app loads and when it updates
+- Apps that need something you don't have now only list what's missing
+- Fixed pictures that stopped loading part-way
+- New app releases on GitHub should now reach the store by themselves
 
 ## 0.2.0
 
