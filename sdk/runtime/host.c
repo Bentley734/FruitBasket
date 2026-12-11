@@ -840,6 +840,15 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
 }
 #define DIGAMMA_FRAME_KEY UINT64_C(0x10a999ef905e45be) // phonekit.picture.key("audio_mix_haitian")
 #define PLEXVIDEO_FRAME_KEY UINT64_C(0x99bc66381bd5d511) // phonekit.picture.key("vehicle_weapon_minigun_off")
+static const uint64_t digamma_skin_keys[] = {
+    UINT64_C(0x0eb2444b75ad2aaf), // vehicle_weapon_rocket_off
+    UINT64_C(0xc06674dea9cc7c2a), // vehicle_weapon_lmg_off
+    UINT64_C(0x309204106ebbe89c), // vehicle_weapon_minigun
+    UINT64_C(0xe78eb4df0991acaf), // vehicle_weapon_rocket
+};
+enum { DIGAMMA_SKIN_PICTURES = sizeof digamma_skin_keys / sizeof digamma_skin_keys[0],
+       DIGAMMA_PICTURES = DIGAMMA_SKIN_PICTURES + 1 };
+
 static int compat_icon(const char *slug, const struct ph_reg *r) {
     if (!strcmp(slug, "plexvideo"))
         return r->npics == 1 && r->pic_key[0] == PLEXVIDEO_FRAME_KEY && r->pic_size[0] == 16384 &&
@@ -847,7 +856,15 @@ static int compat_icon(const char *slug, const struct ph_reg *r) {
     if (!r->npics || r->pic_w[0] != 256 || r->pic_h[0] != 256 ||
         r->pic_fmt[0] != 0x62 || r->pic_size[0] != 65536) return 0;
     if (!strcmp(slug, "fruitbasket")) return r->pic_key[0] == 0x4565e7460cd71e92ull;
-    if (!strcmp(slug, "digamma")) return r->npics == 1 && r->pic_key[0] == DIGAMMA_FRAME_KEY;
+    if (!strcmp(slug, "digamma")) {
+        if (r->pic_key[0] != DIGAMMA_FRAME_KEY) return 0;
+        if (r->npics == 1) return 1;
+        if (r->npics != DIGAMMA_PICTURES) return 0;
+        for (int i = 1; i < DIGAMMA_PICTURES; ++i)
+            if (r->pic_key[i] != digamma_skin_keys[i - 1] || r->pic_size[i] != 16384 ||
+                r->pic_w[i] != 128 || r->pic_h[i] != 128 || r->pic_fmt[i] != 0x62) return 0;
+        return DIGAMMA_PICTURES;
+    }
     if (strcmp(slug, "fruityfish") || r->pic_key[0] != 0xec7a0bb0715e66c6ull) return 0;
     // phonekit.picture.key('vehicle_underglow_off'), an existing 128px BC7 pool entry.
     return r->npics > 1 && r->pic_key[1] == 0x256f03666f21b940ull &&
@@ -855,13 +872,25 @@ static int compat_icon(const char *slug, const struct ph_reg *r) {
            r->pic_fmt[1] == 0x62 && r->pic_size[1] == 16384 ? 2 : 1;
 }
 static int compat_frame_slot(const struct app *a, unsigned i) {
-    if (i != 0 || a->npics != 1) return 0;
+    if (i != 0) return 0;
     if (!strcmp(a->slug, "digamma"))
-        return a->pic[0].key == DIGAMMA_FRAME_KEY && a->pic[0].size == 65536;
-    return !strcmp(a->slug, "plexvideo") && a->pic[0].key == PLEXVIDEO_FRAME_KEY && a->pic[0].size == 16384;
+        return (a->npics == 1 || a->npics == DIGAMMA_PICTURES) && a->npics == a->nwant &&
+               a->pic[0].key == DIGAMMA_FRAME_KEY && a->pic[0].size == 65536;
+    return a->npics == 1 && !strcmp(a->slug, "plexvideo") &&
+           a->pic[0].key == PLEXVIDEO_FRAME_KEY && a->pic[0].size == 16384;
 }
 static int compat_frame_visible(const struct app *a) {
     return live() && g_inapp && g_vpage == 1 && g_active >= 0 && a == &A[g_active];
+}
+static int digamma_skin_slot(const struct app *a, unsigned i) {
+    return i > 0 && i < DIGAMMA_PICTURES && a->npics == DIGAMMA_PICTURES &&
+           !strcmp(a->slug, "digamma") && a->pic[i].key == digamma_skin_keys[i - 1];
+}
+static unsigned digamma_active_skin(const struct app *a) {
+    if (!digamma_skin_slot(a, 1) || !compat_frame_visible(a) || !a->pic[0].showing_frame ||
+        a->iv[2] < 0 || !(a->iv[2] & 1)) return 0;
+    unsigned theme = (unsigned)a->iv[2] % 6 / 2;
+    return theme < 2 ? 1 + 2 * theme : 0;
 }
 static uint8_t compat_video_caps(const struct app *a) {
     if (!compat_frame_slot(a, 0)) return 0;
@@ -871,6 +900,9 @@ static uint8_t compat_video_caps(const struct app *a) {
         caps |= PH_CAP_DIGAMMA_PAD;
         if (a->smooth_video) caps |= PH_CAP_DIGAMMA_SMOOTH;
         if (a->deadline_video) caps |= PH_CAP_DIGAMMA_DEADLINE;
+        unsigned skin = digamma_active_skin(a);
+        if (skin && a->pic[skin].showing_frame && a->pic[skin + 1].showing_frame)
+            caps |= PH_CAP_DIGAMMA_SKIN_READY;
     } else if (a->plexvideo_30fps) caps |= PH_CAP_PLEXVIDEO_30FPS;
     return caps;
 }
@@ -932,29 +964,74 @@ static int compat_icon_write(const struct pic *p, uint64_t mem, const uint8_t *i
     }
     return 0;
 }
-static void compat_icon_paint(struct pic *p, uint64_t mem, const char *slug) {
+static int compat_icon_paint(struct pic *p, uint64_t mem, const char *slug) {
     // A later change belongs to the game or another mod. Leave it in place.
-    if (p->mem) return;
+    if (p->mem) return 0;
     p->orig = malloc(p->size);
     uint64_t checked = 0;
     if (!p->orig || compat_picture_read(mem, p->orig, p->size) ||
         !tex_check(p->tex, p, &checked) || checked != mem) {
         free(p->orig);
         p->orig = NULL;
-        return;
+        return 0;
     }
     p->mem = mem;
     if (!memcmp(p->orig, p->data, p->size)) {
         free(p->orig);
         p->orig = NULL;
-        return;
+        return 1;
     }
     int result = compat_icon_write(p, mem, p->data, p->orig);
     if (result) { free(p->orig); p->orig = NULL; }
     L("compatibility icon: %s (rc %d)", slug, result);
+    return result == 0;
 }
 static void compat_icon_release(const struct pic *p, uint64_t mem) {
     compat_icon_write(p, mem, p->orig, p->data);
+}
+static void digamma_skin_release(struct pic *p) {
+    if (!p->mem) return;
+    uint64_t mem = 0;
+    if (g_pid > 0 && p->orig && p->tex && tex_find(p) == p->tex &&
+        tex_check(p->tex, p, &mem) && mem == p->mem)
+        compat_icon_release(p, mem);
+    free(p->orig);
+    p->orig = NULL;
+    p->tex = p->mem = p->showing_frame = 0;
+}
+static void digamma_skin_hide_inactive(struct app *a) {
+    if (!digamma_skin_slot(a, 1)) return;
+    unsigned skin = digamma_active_skin(a);
+    for (unsigned i = 1; i < DIGAMMA_PICTURES; ++i)
+        if (!skin || (i != skin && i != skin + 1)) digamma_skin_release(&a->pic[i]);
+}
+static void digamma_skin_paint(struct app *a) {
+    unsigned skin = digamma_active_skin(a);
+    if (!skin) return;
+    struct pic *top = &a->pic[skin], *bottom = &a->pic[skin + 1];
+    if (!top->done || !bottom->done) return;
+    uint64_t top_mem = 0, bottom_mem = 0;
+    uint64_t top_tex = tex_find(top), bottom_tex = tex_find(bottom);
+    if (!top_tex || !bottom_tex || top_tex == bottom_tex ||
+        !tex_check(top_tex, top, &top_mem) || !tex_check(bottom_tex, bottom, &bottom_mem) ||
+        top_mem == bottom_mem || tex_taken(top_tex, top) || tex_taken(bottom_tex, bottom)) {
+        digamma_skin_release(top);
+        digamma_skin_release(bottom);
+        return;
+    }
+    if ((top->mem && (top->tex != top_tex || top->mem != top_mem)) ||
+        (bottom->mem && (bottom->tex != bottom_tex || bottom->mem != bottom_mem))) {
+        digamma_skin_release(top);
+        digamma_skin_release(bottom);
+    }
+    if (top->mem || bottom->mem) return;
+    top->tex = top_tex;
+    bottom->tex = bottom_tex;
+    top->showing_frame = compat_icon_paint(top, top_mem, a->slug);
+    if (top->showing_frame) {
+        bottom->showing_frame = compat_icon_paint(bottom, bottom_mem, a->slug);
+        if (!bottom->showing_frame) digamma_skin_release(top);
+    }
 }
 static void compat_frame_release(struct pic *p) {
     if (p->mem && p->orig && p->compat_painted && p->tex && !p->clash) {
@@ -1020,6 +1097,7 @@ static void digamma_video_tick(double t) {
     for (int k = 0; k < PH_MAXAPPS; k++) {
         struct app *a = &A[k];
         if (!a->used || !compat_frame_slot(a, 0)) continue;
+        digamma_skin_hide_inactive(a);
         struct pic *p = &a->pic[0];
         if (!compat_frame_visible(a)) {
             p->frame_pending = 0;
@@ -1062,8 +1140,10 @@ static void digamma_video_tick(double t) {
 static void compat_pics_tick(double t) {          // every 0.5 s: find each finished picture's texture, paint it, keep it painted
     static double tl; if (t - tl < 0.5 || g_pid < 0) return; tl = t;
     if (!live()) return;
+    if (g_active >= 0 && g_active < PH_MAXAPPS) digamma_skin_paint(&A[g_active]);
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) {
         struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
+        if (digamma_skin_slot(&A[k], i)) continue;
         if (compat_frame_slot(&A[k], i)) {
             if (!compat_frame_visible(&A[k])) compat_frame_tick(&A[k], p);
             continue;
@@ -1104,6 +1184,11 @@ static void pics_tick(double t) {          // every 0.5 s: find each finished pi
 }
 static void compat_pics_release(struct app *a) {  // the textures' own pixels back
     for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i]; uint64_t mem;
+        if (digamma_skin_slot(a, i)) {
+            digamma_skin_release(p);
+            free(p->data); free(p->got); free(p->stage);
+            continue;
+        }
         if (compat_frame_slot(a, i)) {
             compat_frame_release(p);
             free(p->data); free(p->got); free(p->stage); free(p->icon);
@@ -1145,6 +1230,7 @@ static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; 
 static void compat_receive_picture(struct app *a, const struct ph_pic *packet, ssize_t n) {
     if (n < (ssize_t)offsetof(struct ph_pic, data) || packet->idx >= a->npics) return;
     int frame = compat_frame_slot(a, packet->idx);
+    int skin = digamma_skin_slot(a, packet->idx);
     if (packet->gen != 0 && (!frame || !compat_frame_visible(a))) return;
     struct pic *p = &a->pic[packet->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
     if (frame && p->icon && !p->done && packet->gen != 0) return;
@@ -1164,7 +1250,7 @@ static void compat_receive_picture(struct app *a, const struct ph_pic *packet, s
         memcpy(dst + packet->off, packet->data, packet->n);
         if (!p->got[packet->off / PH_CHUNK]) { p->got[packet->off / PH_CHUNK] = 1; p->ngot++; }
         if (p->ngot == nch) {
-            int valid = !frame || compat_frame_bc7(dst, p->size);
+            int valid = (!frame && !skin) || compat_frame_bc7(dst, p->size);
             if (valid && !p->done) {
                 if (frame && p->icon) memcpy(p->icon, dst, p->size);
                 p->done = 1;
@@ -1220,10 +1306,10 @@ static void net_poll(double t) {
                 p->data = malloc(p->size); p->got = calloc((p->size + PH_CHUNK - 1) / PH_CHUNK, 1);
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
                 a->npics++;
-                if (FB_COMPAT_PHONE_ICONS && (m.r.flags & PH_REG_DIGAMMA_ICON) &&
-                    !strcmp(a->slug, "digamma") && compat_frame_slot(a, i))
-                    p->icon = malloc(p->size);
             }
+            if (FB_COMPAT_PHONE_ICONS && (m.r.flags & PH_REG_DIGAMMA_ICON) &&
+                !strcmp(a->slug, "digamma") && compat_frame_slot(a, 0))
+                a->pic[0].icon = malloc(a->pic[0].size);
             a->smooth_video = FB_COMPAT_PHONE_ICONS && a->single && !strcmp(a->slug, "digamma") && compat_frame_slot(a, 0) &&
                               (m.r.flags & PH_REG_DIGAMMA_SMOOTH);
             a->deadline_video = a->smooth_video && (m.r.flags & PH_REG_DIGAMMA_DEADLINE);

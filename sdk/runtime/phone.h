@@ -35,6 +35,7 @@ int phone_picture(int i, const void *bc7, uint32_t size);   // replace picture i
 double phone_video_interval(void);        // paced frame interval for the current host
 int phone_video_supported(void);         // the host admitted this app's live-picture slot
 int phone_video_visible(void);           // the latest host ACK confirms the player page is visible
+int phone_digamma_skin_ready(void);      // both foreground skin tiles have passed the host's paint guard
 int phone_video_native(void);            // submit each newly emulated frame with a smooth-video host
 int phone_video_deadline(void);          // the host accepts deadline-driven Digamma video
 void phone_card_hotkey(int on);            // card app: 1 = Triangle on the home screen opens it (prompt: its name)

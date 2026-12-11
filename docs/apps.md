@@ -159,6 +159,11 @@ The host supports 15 fps by default. Build the Plex Video client with `FB_CLIENT
 `FB_PLEXVIDEO_30FPS=1` to request up to 30 fps. Use `phone_video_interval()` to read the negotiated interval, which
 can be slower on an older host.
 
+Digamma can declare four 128 × 128 BC7 mode-6 skin tiles after its 256 × 256 frame slot. The host paints only the
+selected pair while the foreground player has a frame. Check `phone_digamma_skin_ready()` before showing the tiles.
+Build Digamma with `FB_DIGAMMA_SKIN_FALLBACK=1` to retry registration with the single icon and frame slot on earlier
+hosts that decline the five-picture set.
+
 ### Events
 
 `button('HELLO_TAP', ...)` gives `EV_HELLO_TAP` in `build/app_gen.h`. Event names are global in the game, so prefix

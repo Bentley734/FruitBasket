@@ -40,7 +40,7 @@ struct pic {
     uint8_t fmt, done, gen, clash, frame_pending, showing_frame;
     uint8_t *data, *got, *orig, *stage, *compat_painted, *icon; uint64_t tex, mem;
 };
-struct app { int used, nwant, npics, smooth_video, deadline_video, plexvideo_30fps; char slug[24]; struct pic pic[PH_MAXPICS]; };
+struct app { int used, nwant, npics, smooth_video, deadline_video, plexvideo_30fps; int32_t iv[PH_INTS]; char slug[24]; struct pic pic[PH_MAXPICS]; };
 static struct app A[PH_MAXAPPS];
 static int g_vpage, g_inapp, g_active = -1, g_pid = 100;
 static int live(void) { return 1; }
@@ -61,11 +61,14 @@ static int dw(uint64_t mem, const void *src, size_t n) {
     return 0;
 }
 static int tex_check(uint64_t tex, const struct pic *p, uint64_t *mem) {
-    assert(tex == 2 && (!p->tex || p->tex == tex));
-    *mem = address + (uint64_t)reloaded;
+    assert((tex == 2 || tex == 3) && (!p->tex || p->tex == tex));
+    *mem = address + (uint64_t)reloaded + (tex == 3 ? 32768 : 0);
     return 1;
 }
-static uint64_t tex_find(const struct pic *p) { (void)p; return 2; }
+static int skin_alias;
+static uint64_t tex_find(const struct pic *p) {
+    return skin_alias || p->key != UINT64_C(0xc06674dea9cc7c2a) ? 2 : 3;
+}
 static int tex_taken(uint64_t tex, const struct pic *p) { (void)tex; (void)p; return 0; }
 static void test_log(const char *fmt, ...) { (void)fmt; }
 #define L(...) test_log(__VA_ARGS__)
@@ -296,6 +299,71 @@ static void plexvideo_frames(void) {
     memset(A, 0, sizeof A);
 }
 
+static void digamma_skins(void) {
+    struct ph_reg reg = {.npics = DIGAMMA_PICTURES};
+    reg.pic_key[0] = DIGAMMA_FRAME_KEY;
+    reg.pic_size[0] = 65536;
+    reg.pic_w[0] = reg.pic_h[0] = 256;
+    reg.pic_fmt[0] = 0x62;
+    for (int i = 1; i < DIGAMMA_PICTURES; ++i) {
+        reg.pic_key[i] = digamma_skin_keys[i - 1];
+        reg.pic_size[i] = 16384;
+        reg.pic_w[i] = reg.pic_h[i] = 128;
+        reg.pic_fmt[i] = 0x62;
+    }
+    assert(compat_icon("digamma", &reg) == DIGAMMA_PICTURES);
+    --reg.npics;
+    assert(!compat_icon("digamma", &reg));
+    ++reg.npics;
+    ++reg.pic_key[3];
+    assert(!compat_icon("digamma", &reg));
+    --reg.pic_key[3];
+
+    struct app *a = &A[0];
+    *a = (struct app){ .used = 1, .nwant = DIGAMMA_PICTURES, .npics = DIGAMMA_PICTURES, .slug = "digamma" };
+    a->pic[0] = (struct pic){ .key = DIGAMMA_FRAME_KEY, .size = 65536, .showing_frame = 1 };
+    for (int i = 1; i < DIGAMMA_PICTURES; ++i)
+        a->pic[i] = (struct pic){ .key = reg.pic_key[i], .size = 16384 };
+    assert(compat_frame_slot(a, 0) && !compat_frame_slot(a, 1));
+    --a->npics;
+    assert(!compat_frame_slot(a, 0));
+    ++a->npics;
+    uint8_t top[16384], bottom[16384];
+    memset(top, 0x40, sizeof top);
+    memset(bottom, 0x41, sizeof bottom);
+    for (unsigned offset = 0; offset < sizeof bottom; offset += 16) bottom[offset] = 0x40;
+    a->pic[1].data = top; a->pic[1].done = 1;
+    a->pic[2].data = bottom; a->pic[2].done = 1;
+    memset(pixels, 0x10, sizeof pixels);
+    g_active = 0; g_inapp = 1; g_vpage = 0;
+    a->iv[2] = 1;  // Pocket Black, completed game frame
+    int before = writes;
+    digamma_skin_paint(a);
+    assert(writes == before && !(compat_video_caps(a) & PH_CAP_DIGAMMA_SKIN_READY));
+    g_vpage = 1;
+    skin_alias = 1;
+    digamma_skin_paint(a);  // two slots may not borrow the same stock image
+    assert(writes == before && !(compat_video_caps(a) & PH_CAP_DIGAMMA_SKIN_READY));
+    skin_alias = 0;
+    digamma_skin_paint(a);
+    assert(writes > before && (compat_video_caps(a) & PH_CAP_DIGAMMA_SKIN_READY));
+    assert(pixels[1] == 0x40 && pixels[32769] == 0x41 && pixels[16384] == 0x10);
+
+    g_vpage = 0;
+    digamma_skin_hide_inactive(a);
+    assert(!(compat_video_caps(a) & PH_CAP_DIGAMMA_SKIN_READY));
+    assert(pixels[1] == 0x10 && pixels[32769] == 0x10);
+    g_vpage = 1;
+    a->iv[2] = 37; // readiness reported by the previous ACK does not change the selected skin
+    digamma_skin_paint(a);
+    assert(compat_video_caps(a) & PH_CAP_DIGAMMA_SKIN_READY);
+    pixels[32769] = 0x71;  // changed by the game after the paint
+    a->iv[2] = 5;  // Plain
+    digamma_skin_hide_inactive(a);
+    assert(pixels[1] == 0x10 && pixels[32769] == 0x71 && !a->pic[2].orig);
+    memset(A, 0, sizeof A);
+}
+
 int main(void) {
     struct ph_reg reg = {0};
     reg.npics = 3;
@@ -376,7 +444,8 @@ int main(void) {
     digamma_frames();
     digamma_icon();
     plexvideo_frames();
-    puts("Compatibility icons, scoped video uploads, home icon transitions and guarded restoration passed");
+    digamma_skins();
+    puts("Compatibility icons, scoped video and skins, foreground leases and guarded restoration passed");
     return 0;
 }
 '''

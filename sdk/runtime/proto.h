@@ -50,6 +50,7 @@ struct ph_reg { struct ph_hdr h; char name[48]; uint8_t glyph, nev, card, card_a
 #define PH_CAP_DIGAMMA_DEADLINE 0x10 // the host wakes for incoming frames and has a higher video ceiling
 #define PH_CAP_VIDEO_FOREGROUND 0x08 // an admitted frame slot is currently visible on the phone
 #define PH_CAP_PLEXVIDEO_30FPS 0x04 // the host scheduled the admitted Plex Video slot at up to 30 fps
+#define PH_CAP_DIGAMMA_SKIN_READY 0x02 // both scoped static skin tiles are painted
 // pictures: key = the texture's 64-bit key, w x h, fmt (0x62 BC7) and size of the encoded pixels; sent in PIC chunks
 // card: 1 = the app wants the home-screen card (it shows its text 0, text 1, int 0 of int 1), | 2 = with transport buttons
 // (play/pause shows bit 0 of int 2 as playing; they arrive as events PH_EV_CARD + 0 prev, 1 play/pause, 2 next);

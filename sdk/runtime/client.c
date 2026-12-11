@@ -65,8 +65,10 @@ void phone_text(int i, const char *s) {
 }
 static int g_reg, g_live, g_focused, g_screen_ok; static uint32_t g_token;
 static struct fb_pad_input g_pad;
+static int g_npics = APP_NPICS;
 static uint32_t g_picture_acks;
 static int g_fast_video, g_extended_pad, g_smooth_video, g_deadline_video, g_video_visible, g_plexvideo_30fps;
+static int g_digamma_skin_ready;
 static double g_acked;
 
 static int plexvideo_client(void) { return !strcmp(APP_SLUG, "plexvideo"); }
@@ -81,6 +83,7 @@ static void reregister(const char *why) {
     g_reg = g_live = g_focused = g_screen_ok = 0;
     g_pad = (struct fb_pad_input){0};
     g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = g_video_visible = g_plexvideo_30fps = 0; g_picture_acks = 0;
+    g_digamma_skin_ready = 0;
 }
 void phone_require(int i, int met) {
     if (i < 0 || i >= APP_NREQ) return;
@@ -140,7 +143,7 @@ static void send_reg(void) {
     struct ph_reg m; memset(&m, 0, sizeof m); hdr(&m.h, PH_REG, sizeof m);
     strncpy(m.name, APP_NAME, sizeof m.name - 1); m.glyph = APP_GLYPH; m.nev = APP_NEVENTS; m.card = APP_CARD; m.card_art = APP_CARD_ART; m.screen_size = g_scrsize;
     for (int i = 0; i < APP_NEVENTS; i++) m.ev[i] = APP_EVENT_HASH[i];
-    m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0;
+    m.npics = g_npics; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0;
 #if defined(FB_DIGAMMA_FRAME_ICON) && FB_DIGAMMA_FRAME_ICON
     if (!g_needs) m.flags |= PH_REG_DIGAMMA_ICON;
 #endif
@@ -154,9 +157,24 @@ static void send_reg(void) {
     if (!g_needs && plexvideo_client()) m.flags |= PH_REG_PLEXVIDEO_30FPS;
 #endif
     for (int i = 0; i < m.npages; i++) m.page_size[i] = g_needs ? g_scrsize : g_psz[i];
-    for (int i = 0; i < APP_NPICS; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
+    for (int i = 0; i < m.npics; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
     m.build = g_needs ? 0 : build_id();
     tx(&m, sizeof m);
+}
+static int retry_digamma_pictures(const struct ph_ack *ack) {
+#if defined(FB_DIGAMMA_SKIN_FALLBACK) && FB_DIGAMMA_SKIN_FALLBACK
+    if (!g_reg && !g_needs && APP_NPICS > 1 && g_npics == APP_NPICS &&
+        !strcmp(APP_SLUG, "digamma") && !(ack->open & PH_CAP_DIGAMMA_VIDEO)) {
+        // Older hosts reject the entire five-picture set. Keep the icon and frame in slot zero.
+        g_npics = 1;
+        reregister("Host did not admit Digamma's skin pictures; retrying with the icon and gameplay texture");
+        send_reg();
+        return 1;
+    }
+#else
+    (void)ack;
+#endif
+    return 0;
 }
 static void send_screen(void) {
     static struct ph_scr m;
@@ -184,7 +202,7 @@ static void send_pic(int i, uint8_t gen, const uint8_t *d) {
     }
 }
 static void send_pics(uint32_t have) {     // the pictures the host doesn't have yet (a new registration: generation 0)
-    for (int i = 0; i < APP_NPICS; i++) if (!(have >> i & 1)) {
+    for (int i = 0; i < g_npics; i++) if (!(have >> i & 1)) {
         if (g_fast_video && i == 0) {
             // The registration still needs its placeholder; keep any queued gameplay frame.
             send_pic(i, 0, APP_PICS[i].data);
@@ -207,10 +225,15 @@ int phone_video_visible(void) {
     double age = phone_now() - g_acked;
     return age >= 0 && age <= (plexvideo_client() ? FB_PLEXVIDEO_VISIBLE_SECONDS : PH_TIMEOUT);
 }
+int phone_digamma_skin_ready(void) {
+    double age = phone_now() - g_acked;
+    return g_digamma_skin_ready && phone_video_visible() &&
+           age >= 0 && age <= FB_PLEXVIDEO_VISIBLE_SECONDS;
+}
 int phone_video_native(void) { return g_smooth_video; }
 int phone_video_deadline(void) { return g_deadline_video; }
 int phone_picture(int i, const void *bc7, uint32_t size) {
-    if (i < 0 || i >= APP_NPICS || (bc7 && size != APP_PICS[i].size)) return -1;
+    if (i < 0 || i >= g_npics || (bc7 && size != APP_PICS[i].size)) return -1;
     if (!bc7 && i == 0 && (g_smooth_video || (g_fast_video && plexvideo_client()))) {
         // The host releases the frame or restores its icon on page exit. Drop the unsent picture.
         free(g_pdata[i]); g_pdata[i] = NULL; g_presend[i] = 0;
@@ -245,7 +268,7 @@ static void pics_tick(double t) {
     }
     if (t - slow_last < 0.4) return;
     slow_last = t;
-    for (int i = g_fast_video ? 1 : 0; i < APP_NPICS; i++) if (g_presend[i]) {
+    for (int i = g_fast_video ? 1 : 0; i < g_npics; i++) if (g_presend[i]) {
         g_presend[i]--;
         send_pic(i, g_pgen[i], g_pdata[i] ? g_pdata[i] : APP_PICS[i].data);
     }
@@ -274,12 +297,14 @@ static void rx(void) {
         if (n < (ssize_t)sizeof(struct ph_hdr)) return;
         if (m.h.ver != PH_VER || m.h.token != g_token || strncmp(m.h.slug, APP_SLUG, sizeof m.h.slug)) continue;
         if (m.h.type == PH_ACK && n >= (ssize_t)sizeof m.a) {
+            if (retry_digamma_pictures(&m.a)) continue;
             if (!g_reg) { L("registered with the host: app id %x", m.a.app_id); send_values(1); }
             g_reg = 1; g_acked = phone_now();
             if (m.a.live != g_live) L("%s", m.a.live ? "live: on the phone" : "not live (no phone yet)");
             g_live = m.a.live; g_focused = m.a.focused;
             g_fast_video = !!(m.a.open & PH_CAP_DIGAMMA_VIDEO) && (!strcmp(APP_SLUG, "digamma") || plexvideo_client());
             g_video_visible = g_fast_video && !!(m.a.open & PH_CAP_VIDEO_FOREGROUND);
+            g_digamma_skin_ready = g_video_visible && !!(m.a.open & PH_CAP_DIGAMMA_SKIN_READY);
             int plexvideo_30fps = g_fast_video && plexvideo_client() && !!(m.a.open & PH_CAP_PLEXVIDEO_30FPS);
             if (plexvideo_30fps && !g_plexvideo_30fps) L("FruitBasket enabled 30 fps Plex Video");
             g_plexvideo_30fps = plexvideo_30fps;
@@ -290,10 +315,11 @@ static void rx(void) {
             int deadline = smooth && !!(m.a.open & PH_CAP_DIGAMMA_DEADLINE);
             if (deadline && !g_deadline_video) L("FruitBasket negotiated frame deadlines and socket wakeups");
             g_deadline_video = deadline;
-            g_picture_acks = m.a.pics;
+            uint32_t picture_mask = (1u << g_npics) - 1;
+            g_picture_acks = m.a.pics & picture_mask;
             if (!m.a.have_screen) send_screen();
             else if (!g_screen_ok) { g_screen_ok = 1; L("screen delivered"); }
-            if (m.a.have_screen && m.a.pics != (uint32_t)((1ull << APP_NPICS) - 1)) send_pics(m.a.pics);
+            if (m.a.have_screen && g_picture_acks != picture_mask) send_pics(g_picture_acks);
         } else if (m.h.type == PH_PAD && n == (ssize_t)sizeof m.p && m.p.active <= 1) {
             uint16_t held = m.p.held;
             if (g_extended_pad) held |= (uint16_t)m.p.held_hi << 8;
@@ -312,6 +338,7 @@ static void rx(void) {
             g_reg = g_live = g_focused = g_screen_ok = 0;
             g_pad = (struct fb_pad_input){0};
             g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = g_video_visible = g_plexvideo_30fps = 0; g_picture_acks = 0;
+            g_digamma_skin_ready = 0;
         }
     }
 }
@@ -379,10 +406,13 @@ int main(void) {
             L("host silent: registering again"); g_reg = g_live = g_focused = g_screen_ok = 0;
             g_pad = (struct fb_pad_input){0};
             g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = g_video_visible = g_plexvideo_30fps = 0; g_picture_acks = 0;
+            g_digamma_skin_ready = 0;
         }
         if (!g_reg) { if (t - treg > 1) { treg = t; send_reg(); } }
         else {
-            double ping_interval = g_fast_video && plexvideo_client() ? FB_PLEXVIDEO_HEARTBEAT_SECONDS : 1.0;
+            int skin_app = g_npics == 5 && !strcmp(APP_SLUG, "digamma");
+            double ping_interval = g_fast_video && (plexvideo_client() || skin_app) ?
+                                   FB_PLEXVIDEO_HEARTBEAT_SECONDS : 1.0;
             if (t - tping > ping_interval) { tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p); }
             if (t - tvals > 5) { tvals = t; send_values(1); } else send_values(0);   // all again now and then (UDP)
         }
