@@ -1,0 +1,79 @@
+/* codepool_test.c - phoned's code and data space (host.c cp_* / dp_*) on a made-up game: module, CTL, heap.
+ * tests/codepool_test.py puts host.c's functions in at @BODY@ and runs it. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include "proto.h"
+#define PDIR "tests/build"
+#define L(...) (printf(__VA_ARGS__), putchar('\n'))
+#define CTL 0xE7C2000ull
+#define HEAP 0x20000000ull
+static pid_t g_pid = 5; static uint64_t g_cr3 = 1;
+static uint8_t mem[0x805b0000 - 0x805ac000], ctl[0x1000], heap[0x10000], modhead[0x40];
+static int allz(const uint8_t *b, size_t n) { for (size_t i = 0; i < n; i++) if (b[i]) return 0; return 1; }
+static int g_nc_ok = 1, g_ncalls;
+static uint8_t *M(uint64_t a) {
+    if (a >= 0x805ac000 && a < 0x805b0000) return mem + (a - 0x805ac000);
+    if (a >= CTL && a < CTL + 0x1000) return ctl + (a - CTL);
+    if (a >= 0x801a0000 && a < 0x801a0040) return modhead + (a - 0x801a0000);
+    if (a >= HEAP && a < HEAP + 0x10000) return heap + (a - HEAP);
+    printf("bad address %#llx\n", (unsigned long long)a); exit(1);
+}
+static int dr(uint64_t a, void *b, size_t n) { if (a == CTL + 0xe74 && g_nc_ok) (*(uint32_t *)M(a))++; memcpy(b, M(a), n); return 0; }
+static int prw(uint64_t a, void *b, size_t n, int w) { if (w) memcpy(M(a), b, n); else memcpy(b, M(a), n); return 0; }
+static int dw(uint64_t a, const void *b, size_t n) {
+    memcpy(M(a), b, n);
+    if (a == CTL + 0xe40 && *(const uint32_t *)b == 4 && g_nc_ok) {   /* the always-on hook: runs NCFN (the thunk) */
+        uint64_t fn; memcpy(&fn, M(CTL + 0xe48), 8);
+        static const uint8_t th0[] = {0x53, 0x48,0x8b,0x5f,0x08};
+        if (memcmp(M(fn), th0, 5) || *(uint64_t *)M(CTL + 0x650) != 0x10000) { puts("FAIL: the call isn't the thunk with the size"); exit(1); }
+        memset(heap, 0xab, sizeof heap); uint64_t r = HEAP; memcpy(M(CTL + 0xe50), &r, 8); *(uint32_t *)M(CTL + 0xe40) = 3; g_ncalls++;
+    }
+    return 0;
+}
+static uint32_t rdw(uint64_t a) { uint32_t v = 0; dr(a, &v, 4); return v; }
+static uint64_t rq(uint64_t a) { uint64_t v = 0; dr(a, &v, 8); return v; }
+static int w32(uint64_t a, uint32_t v) { return dw(a, &v, 4); }
+static int w64(uint64_t a, uint64_t v) { return dw(a, &v, 8); }
+static char *fb_slurp(const char *p, size_t mx, size_t *n) { FILE *f = fopen(p, "r"); if (!f) return 0; char *b = calloc(1, mx + 1); fread(b, 1, mx, f); fclose(f); return b; }
+/*@BODY@*/
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); return 1; } } while (0)
+int main(void) {
+    remove("tests/build/code");
+    static const uint8_t sig[16] = {0x48,0x83,0x3d,0xc2,0xe0,0x18,0x00,0x00,0x75,0xac,0xeb,0xb6,0x31,0xdb,0xeb,0xe7};
+    uint64_t a = 0, b = 0, c = 0, d = 0;
+    CHECK(cp_module() == -1 && cp_alloc("early", 64, 0, &d) == PH_CODE_NOPOOL);   /* not loaded yet: asked again, not latched */
+    static const uint8_t pro[4] = {0x55, 0x48, 0x89, 0xe5}; memcpy(M(0x801a0010), pro, 4); CHECK(cp_module() == -1);   /* its tail not in yet */
+    memcpy(M(CP_END - 16), sig, 16); CHECK(cp_module() == 1);
+    CHECK(cp_alloc("ps.spawn", 238, 0, &a) == 0 && a == CP_LO);
+    CHECK(M(a)[0] == 0x0f && M(a)[1] == 0x0b && M(a)[237] == 0x0b && M(a)[238] == 0);
+    CHECK(cp_alloc("ps.guard", 120, 0x6974FB7, &b) == 0 && b >= a + 238 + 64 && b % 64 == 0);
+    CHECK(cp_alloc("ps.spawn", 200, 0, &c) == 0 && c == a);          /* same tag: same block */
+    memset(M(b + 0x200), 0x90, 10);                                    /* someone else's bytes: skipped */
+    CHECK(cp_alloc("fm.foot", 160, 0, &c) == 0 && (c >= b + 0x200 + 10 || c + 160 + 64 <= b + 0x200));
+    CHECK(cp_alloc("far", 64, 0x500000, &d) == PH_CODE_FAR);           /* eboot start: out of rel32 reach */
+    CHECK(cp_alloc("bad tag", 64, 0, &d) == PH_CODE_BAD && cp_alloc("x", 0, 0, &d) == PH_CODE_BAD);
+    /* data: one heap block from the game, then by tag */
+    uint64_t x = 0, y = 0, z = 0;
+    CHECK(dp_alloc("ps.desc", 0x170, &x) == 0 && x == HEAP && g_ncalls == 1 && M(x)[0] == 0 && M(x)[0x16f] == 0 && M(x)[0x170] == 0xab);
+    CHECK(dp_alloc("ps.refs", 0x20, &y) == 0 && y == HEAP + 0x170 && g_ncalls == 1);
+    CHECK(dp_alloc("ps.desc", 0x100, &z) == 0 && z == x);
+    CHECK(*(uint32_t *)M(CTL + 0xe40) == 0);                           /* the NC block is free again */
+    CHECK(dp_alloc("big", 0x10000, &z) == PH_CODE_FULL);
+    CHECK(cp_alloc("huge", 0x1000, 0, &d) == 0 && d + 0x1000 <= 0x805ae000);
+    CHECK(cp_alloc("huge2", 0x1000, 0, &d) == PH_CODE_FULL);   /* phoned's own 8 KB at the top: never handed out */
+    int n = g_cpn; g_cppid = -1; g_dppid = -1;                         /* a phoned taking over: the ledger file */
+    CHECK(cp_alloc("ps.guard", 120, 0, &d) == 0 && d == b && g_cpn == n);
+    CHECK(dp_alloc("ps.refs", 0x20, &z) == 0 && z == y && g_ncalls == 1);
+    CHECK(dp_alloc("ps.flags", 0x18, &z) == 0 && z == HEAP + 0x190);
+    g_pid = 6; g_nc_ok = 0;                                            /* a new game, its hook not running yet */
+    CHECK(cp_alloc("ps.guard", 120, 0, &d) == 0 && g_cpn == 1);
+    CHECK(dp_alloc("ps.refs", 0x20, &z) == PH_CODE_NOPOOL);
+    g_nc_ok = 1; CHECK(dp_alloc("ps.refs", 0x20, &z) == 0 && z == HEAP && g_ncalls == 2);
+    M(CP_END - 1)[0] = 0x90; g_pid = 7; CHECK(cp_module() == 0 && cp_alloc("x", 64, 0, &d) == PH_CODE_NOPOOL);   /* another build */   /* another build */
+    puts("codepool: all passed"); return 0;
+}
