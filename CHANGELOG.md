@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2
+
+- Installers now show a popup when they're done
+- App installers can now include the payload the app needs, so apps like FruityMusic install from one file
+
 ## 0.2.1
 
 - **FruitBasket updates no longer need a game restart!**

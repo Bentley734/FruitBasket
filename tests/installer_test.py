@@ -133,7 +133,7 @@ class InstallerTest(unittest.TestCase):
             subprocess.run([sys.executable, str(sdk / 'tools/payload.py'), str(p / 'app_gen.h'), str(p / 'app.json')], check=True)
             subprocess.run([sys.executable, str(sdk / 'tools/embed.py'), '--installer', str(p / 'install_gen.h'),
                             'APP_ELF=' + str(p / 'app.elf'), 'APP_JSON=' + str(p / 'app.json')], check=True)
-            (p / 'notify.c').write_text('int sceNotificationSend(int u, int l, const char *p) { return 0; }\n')
+            (p / 'notify.c').write_text('#include <stddef.h>\nstruct notify_req; int sceKernelSendNotificationRequest(int u, struct notify_req *r, size_t n, int f) { return 0; }\n')
             # Any loader connection would fail linking: no forbidden_socket implementation exists.
             subprocess.run(['cc', '-Dsocket=forbidden_socket', '-DFB_ROOT="' + str(dest) + '"',
                             '-I' + str(p), '-I' + str(sdk / 'runtime'), str(sdk / 'runtime/install.c'),
@@ -206,7 +206,7 @@ class InstallerTest(unittest.TestCase):
             subprocess.run([sys.executable, str(sdk / 'tools/embed.py'), '--installer', str(p / 'install_gen.h'),
                             'APP_ELF=' + str(p / 'app.elf'), 'APP_JSON=' + str(p / 'app.json'), 'APP_ICON=' + str(p / 'icon.bc7'),
                             'INC_ELF=' + str(p / 'radio.elf'), 'INC_JSON=' + str(p / 'radio.json')], check=True)
-            (p / 'stubs.c').write_text('int sceNotificationSend(int u, int l, const char *p) { return 0; }\n'
+            (p / 'stubs.c').write_text('#include <stddef.h>\nstruct notify_req; int sceKernelSendNotificationRequest(int u, struct notify_req *r, size_t n, int f) { return 0; }\n'
                                        'int fake_socket(int a, int b, int c) { return -1; }\n')   # (no ELF loader: not started)
             subprocess.run(['cc', '-Dsocket=fake_socket', '-DFB_ROOT="' + str(dest) + '"', '-I' + str(p), '-I' + str(sdk / 'runtime'),
                             str(sdk / 'runtime/install.c'), str(p / 'stubs.c'), '-o', str(p / 'install')], check=True)
@@ -215,6 +215,6 @@ class InstallerTest(unittest.TestCase):
                 for src, dst in zip(files, ('app.elf', 'app.json', 'icon.bc7')):
                     self.assertEqual((dest / 'apps' / slug / dst).read_bytes(), (p / src).read_bytes())
             self.assertFalse((dest / 'apps/radio/icon.bc7').exists())
-            self.assertIn('with Radio 0.2', (dest / 'apps/test/install.log').read_text())
+            self.assertNotIn('Radio', (dest / 'apps/test/install.log').read_text())
 
 if __name__ == '__main__': unittest.main()
