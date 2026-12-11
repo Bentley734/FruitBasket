@@ -9,7 +9,7 @@
      UDP 127.0.0.1:9120 (proto.h)                                    NT   0x71604f0  script thread
 ```
 
-The host writes small code caves into free space in the game's code and hooks four sites, each through a springboard
+The host writes small code caves into free space in the game's code and hooks five sites (the fifth since 0.2), each through a springboard
 that lets it replace the cave while the game runs (see Updating while the game runs). It talks to the caves through
 a control block (CTL) in free memory. Apps talk to the host over UDP.
 
@@ -136,6 +136,30 @@ emptied the app list for ~2 s while FruitBasket's screen was still loaded, which
 
 Still needs a game restart: the framework UI edits (the game loads those files once).
 
+## Native calls
+
+An app runs a game function on the script thread through the NC block: it writes the handler (NCFN), the argument
+count and slots (NCARGC, NCARGS), then sets NCREQ. A cave claims it (NCREQ 2), calls `NCFN(ctx)`, puts the result in
+NCRET, and sets NCREQ 3. One call at a time: an app waits for 3 (or 0) before its next request.
+
+| NCREQ | served by | where it runs |
+| --- | --- | --- |
+| 1 | the NT cave | the phone's script, only while the phone is out |
+| 4 | the PP cave (FruitBasket 0.2) | any running script, phone out or not: only the script NCSID when that is set |
+
+The PP cave hooks PLAYER_PED_ID's handler (`0x707c1d0`), which running scripts call every frame. NCBEAT counts the
+calls that reach it, so an app can tell it is live. NCSEEN holds the script ids it saw recently, in slot `id & 7`.
+After a call, NCWHO holds the script id it ran on, and NCVIA is 2. An app clears NCVIA before it sets NCREQ.
+
+Pin calls with side effects to one long-lived script. Spawning, hiding, freezing or claiming a ped is done for the
+script the call runs on. A short-lived script cleans these up when it ends, and only the same script can undo them.
+The script id is the game's own (`0x561a70`): `fs:[0] - 0x180 → +8 → +0x350`. `phoned/version` lists `nc` when the
+running phoned has the PP cave.
+
+The PP hook has its own springboard block, SPRING2, with its own SBIN2 and SBEN2. A 0.2 phoned that takes over a game
+hooked by 0.1.1 adds it while the game runs. It writes the code first, then the springboard, then the site, with
+SBEN2 at 0 until the hook is settled.
+
 ## CTL map
 
 The control block is at `0xE7C2000` (free bss), shared by the host and the caves.
@@ -154,7 +178,9 @@ The control block is at `0xE7C2000` (free bss), shared by the host and the caves
 | `0x7f0–0x7f8` | CTLVER (control-block layout), SESSION (game session id) |
 | `0x800–0xc40` | event ring |
 | `0xc40–0xe40` | walker ring |
-| `0xe40–0xee0` | native call (NCREQ…NCDONE; arguments at `0x650–0x6d0`) |
+| `0xe40–0xe98` | native call (NCREQ, NCARGC, NCFN, NCRET; NCSID, NCWHO, NCVIA, NCBEAT, NCSEEN; arguments at `0x650–0x6d0`) |
+| `0xe98–0xea0` | always-on hook's springboard: SBIN2, SBEN2 |
+| `0xea8–0xee0` | native call: NCCTX, NCDONE |
 | `0xee0–0xf00` | springboards: SBIN, SBEN (4 × u32 each: nt, load, ev, wk) |
 | `0xf00–0x1080` | notices, model requests |
 
@@ -162,7 +188,8 @@ A 0.2.0 host keeps 0x3d0–0x420 across a layout reset. An older host taking ove
 0x3d0–0x400 and zeroes PhoneExt's and PhoneExt2's GC root slots: going back to an older phoned needs a game restart.
 
 Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
-springboards `0x936b0c0`, WK `0x936b200`. The host only writes a cave whose area is free or already holds our code.
+springboards `0x936b0c0`, WK `0x936b200`, always-on springboard `0x936b9c0`, PP `0x936ba00`. The host only writes a
+cave whose area is free or already holds our code.
 
 ## After a game update
 

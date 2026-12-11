@@ -80,10 +80,13 @@ _Static_assert(NFILES == 3, "framework files: launcher, home, tile");
 #define NSITE 0x71604f0ull   // notify (script thread)
 #define NCAVE 0x9369b00ull
 #define GCAVE 0x936a600ull   // grid (called from NCAVE)
+#define PSITE 0x707c1d0ull   // always-on (PLAYER_PED_ID's handler: script threads, every frame; pp.asm)
+#define PCAVE 0x936ba00ull
 static const uint8_t ORIG[8]  = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 static const uint8_t EORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 static const uint8_t WORIG[8] = {0xc6, 0x85, 0x5b, 0xfd, 0xff, 0xff, 0x01, 0xc7};
 static const uint8_t NORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
+static const uint8_t PORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 
 // ---- control block (see docs/internals.md) ----
 #define CTL   0xE7C2000ull
@@ -106,6 +109,8 @@ static const uint8_t NORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56}
 #define GREQ  (CTL + 0x700)
 #define SBIN  (CTL + 0xee0)   // 4 x u32 threads inside hook i's code (spring.inc: nt, load, ev, wk)        FROZEN
 #define SBEN  (CTL + 0xef0)   // 4 x u32 1 = hook i's code runs (0: the site runs the game's own code)       FROZEN
+#define SBIN2 (CTL + 0xe98)   // u32 SBIN of the always-on hook (its own springboard block, spring.inc)       FROZEN
+#define SBEN2 (CTL + 0xe9c)   // u32 SBEN of the always-on hook                                                FROZEN
 #define CTLVER (CTL + 0x7f0)  // u32 CTL_LAYOUT (caves.h) of the host that set the control block up        FROZEN
 #define SESSION (CTL + 0x7f4) // u32 this game session's id: phoned/seen (screens the game showed) is for it FROZEN
 #define NCREQ (CTL + 0xe40)   // u32 native call (nt.asm): 1 = call, 2 busy, 3 done; block NCREQ..+0x9c, args 16 x u64 at CTL + 0x650 (apps write it)
@@ -262,26 +267,34 @@ static void jmp_at(uint8_t j[8], const uint8_t orig[8], uint64_t site, uint64_t 
 // SBIN 0, no thread is in the code and none can enter it. Meanwhile the site runs the game's own code.
 #define SPRING 0x936b0c0ull   // 4 entries of 0x40 (spring.inc)
 #define SB_N   0x100
+#define SPRING2 0x936b9c0ull  // the always-on hook's entry (sb2.asm; FruitBasket 0.2: a game hooked by 0.1.1 gets it added)
+#define SB2_N  0x40
 #define G_MAX  0x640
-enum { H_NT, H_LOAD, H_EV, H_WK, NHOOK };
+enum { H_NT, H_LOAD, H_EV, H_WK, H_PP, NHOOK };
+#define NCORE 4               // hooks 0..3: one springboard block, all or none; H_PP: on its own
 #define HALL ((1u << NHOOK) - 1)
+#define HCORE ((1u << NCORE) - 1)
 static const struct hook { const char *name; uint64_t site; const uint8_t *orig; int nops; uint64_t code; int max; const char *hex; const char *const *old; } HK[NHOOK] = {
     { "notify", NSITE, NORIG, 1, NCAVE, 0x770, NT_HEX, (const char *const[]){ "\x50\x51\x48\x8b\x07", "\x83\x3c\x25", "\xF0\xFF\x04\x25", 0 } },
     { "load", SITE, ORIG, 1, CAVE, LOAD_MAX, LOAD_HEX, (const char *const[]){ 0 } },
     { "event", ESITE, EORIG, 1, ECAVE, 100, EV_HEX, (const char *const[]){ 0 } },
-    { "walker", WSITE, WORIG, 2, WCAVE, 0xc0, WK_HEX, (const char *const[]){ "\xc6\x85\x5b\xfd", 0 } } };   // (old: earlier builds' first bytes)
-static uint8_t g_hc[NHOOK][0x770], g_gc[G_MAX], g_sb[SB_N]; static int g_hn[NHOOK], g_gn;   // this build's code
+    { "walker", WSITE, WORIG, 2, WCAVE, 0xc0, WK_HEX, (const char *const[]){ "\xc6\x85\x5b\xfd", 0 } },   // (old: earlier builds' first bytes)
+    { "always-on", PSITE, PORIG, 1, PCAVE, 0x1c0, PP_HEX, (const char *const[]){ 0 } } };
+static uint8_t g_hc[NHOOK][0x770], g_gc[G_MAX], g_sb[SB_N], g_sb2[SB2_N]; static int g_hn[NHOOK], g_gn;   // this build's code
+static unsigned g_hmask = HCORE;   // the hooks this phoned runs (H_PP: once its site is ours, with this build's springboard)
+static uint64_t sbin(int h) { return h == H_PP ? SBIN2 : SBIN + 4 * h; }
+static uint64_t sben(int h) { return h == H_PP ? SBEN2 : SBEN + 4 * h; }
 static int g_nt;      // notify + grid code are this build's and on: models and grid entry available
 static int g_legacy;  // the game has hooks this phoned can't take over (an older FruitBasket's): until the game restarts
 static void stale_write(void);
 static int hooks_decode(void) {
     memset(g_hc, 0, sizeof g_hc); memset(g_gc, 0, sizeof g_gc);   // (the areas' zero padding)
-    if (hexb(SB_HEX, g_sb, sizeof g_sb) != SB_N) { L("springboards: not %d bytes", SB_N); return -1; }
+    if (hexb(SB_HEX, g_sb, sizeof g_sb) != SB_N || hexb(SB2_HEX, g_sb2, sizeof g_sb2) != SB2_N) { L("springboards: not %d bytes", SB_N); return -1; }
     for (int h = 0; h < NHOOK; h++) if ((g_hn[h] = hexb(HK[h].hex, g_hc[h], HK[h].max)) < 0) { L("%s code too big for its area", HK[h].name); return -1; }
     if ((g_gn = hexb(G_HEX, g_gc, G_MAX)) < 0) { L("grid code too big for its area"); return -1; }
     return 0;
 }
-static uint64_t sb_entry(int h) { return SPRING + 0x40ull * h; }
+static uint64_t sb_entry(int h) { return h == H_PP ? SPRING2 : SPRING + 0x40ull * h; }
 // A hook's code is compared and written as its whole area (HK max, G_MAX), zero-padded after the code: an update
 // to a shorter build clears the old tail, and an old build with extra bytes still counts as different.
 static int hook_same(int h) {   // 1: the game has this build's code for hook h (notify: and the grid code it calls)
@@ -296,10 +309,10 @@ static int area_free(uint64_t a, int n, const uint8_t *mine, const char *const *
     return 0;
 }
 static int hooks_drain(unsigned mask) {   // the hooks in mask off, then wait (<= 5 s) until no thread is inside them: 1 drained
-    for (int h = 0; h < NHOOK; h++) if ((mask >> h & 1) && w32(SBEN + 4 * h, 0)) return 0;
+    for (int h = 0; h < NHOOK; h++) if ((mask >> h & 1) && w32(sben(h), 0)) return 0;
     for (int i = 0; i < 500; i++) {
         usleep(10000); int busy = 0;
-        for (int h = 0; h < NHOOK; h++) if (mask >> h & 1) { uint32_t in = 1; if (dr(SBIN + 4 * h, &in, 4)) return 0; busy |= in != 0; }
+        for (int h = 0; h < NHOOK; h++) if (mask >> h & 1) { uint32_t in = 1; if (dr(sbin(h), &in, 4)) return 0; busy |= in != 0; }
         if (!busy) return 1;
     }
     return 0;
@@ -308,7 +321,7 @@ static int hooks_drain(unsigned mask) {   // the hooks in mask off, then wait (<
 // counting itself in; it then reads SBEN 0 and takes the tail, as long as SBEN stays 0 for longer than it runs ahead
 // (the springboard test shows a crash without this wait)
 #define SETTLE_US 20000
-static int hooks_on(unsigned mask) { int e = 0; for (int h = 0; h < NHOOK; h++) if (mask >> h & 1) e |= w32(SBEN + 4 * h, 1); return e; }
+static int hooks_on(unsigned mask) { int e = 0; for (int h = 0; h < NHOOK; h++) if (mask >> h & 1) e |= w32(sben(h), 1); return e; }
 static int hook_write(int h) {   // only while hook h is off and drained, or not reachable yet (the whole area: see hook_same)
     if (h == H_NT && prw(GCAVE, g_gc, G_MAX, 1)) return -1;
     return prw(HK[h].code, g_hc[h], HK[h].max, 1);
@@ -358,7 +371,8 @@ static void apps_unplace(void) { g_abump = TOTAL; for (int k = 0; k < PH_MAXAPPS
 #define GAME_VERSION "01.002.001"
 #define PARAM "/system_data/priv/appmeta/" TITLE "/param.json"
 static const struct { const char *name; uint64_t site; uint32_t crc; } SITES[] = {
-    {"load", SITE, 0xe396e7eb}, {"event", ESITE, 0x70acf1b9}, {"walker", WSITE, 0xc46425f2}, {"notify", NSITE, 0x61d0b7da}};
+    {"load", SITE, 0xe396e7eb}, {"event", ESITE, 0x70acf1b9}, {"walker", WSITE, 0xc46425f2}, {"notify", NSITE, 0x61d0b7da},
+    {"always-on", PSITE, 0xcf7c7ea3}};
 static uint32_t crc32c(const uint8_t *b, size_t n) {
     uint32_t c = 0xffffffffu;
     for (size_t i = 0; i < n; i++) { c ^= b[i]; for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0x82f63b78u : c >> 1; }
@@ -383,21 +397,45 @@ static int ctl_reset(uint32_t session) {   // zeroed but for the springboard cel
     static uint8_t z[CTL_N], keep[0x100], keep2[0x50]; int kept = 0;
     if (!dr(CTL + 0xf80, keep, sizeof keep) && *(uint32_t *)keep == 9 && *(uint64_t *)(keep + 0x58) && rdw(APPID) == HOST_ID) kept = 1;
     if (kept) dr(MENT, keep2, sizeof keep2);
-    // (never SBIN / SBEN: a thread between its count in and out would leave SBIN wrapped)
-    if (dw(CTL, z, SBIN - CTL) || dw(SBEN + 16, z, CTL + CTL_N - (SBEN + 16))) { L("control block not writable"); return -1; }
+    // (never SBIN / SBEN, SBIN2 / SBEN2: a thread between its count in and out would leave SBIN wrapped)
+    if (dw(CTL, z, SBIN2 - CTL) || dw(SBEN2 + 4, z, SBIN - (SBEN2 + 4)) || dw(SBEN + 16, z, CTL + CTL_N - (SBEN + 16))) { L("control block not writable"); return -1; }
     if (kept) { dw(CTL + 0xf80, keep, sizeof keep); dw(MENT, keep2, sizeof keep2); L("kept the registered models across the reset"); }
     uint8_t tab[0x40 * NFILES]; file_table(tab);
     if (w32(APPID, HOST_ID) || dw(TAB, tab, sizeof tab) || w32(NTAB, NFILES) || w32(ALLOC, TOTAL + APPAREA) || w32(CTLVER, CTL_LAYOUT) || w32(SESSION, session)) return -1;
     return 0;
 }
+// The always-on hook (H_PP) has its own springboard block, so a game hooked by an older phoned (the four only) gets it
+// added while it runs. Its site: 1 ours (this build's springboard: run and updated like the four), 0 the game's own
+// (added), -1 anything else (left alone).
+static int pp_site(void) {
+    uint8_t s[8], j[8]; jmp_at(j, PORIG, PSITE, SPRING2, HK[H_PP].nops);
+    if (prw(PSITE, s, 8, 0)) return -1;
+    return !memcmp(s, j, 8) ? 1 : !memcmp(s, PORIG, 8) ? 0 : -1;
+}
+static int pp_add(void) {   // its site is the game's own (unreachable code and counters): code, springboard, then the site (off)
+    uint8_t cur[SB2_N], j[8];
+    if (prw(SPRING2, cur, SB2_N, 0) || !(allz(cur, SB2_N) || !memcmp(cur, g_sb2, SB2_N))) { L("always-on hook: springboard area not free: off"); return -1; }
+    if (!area_free(PCAVE, g_hn[H_PP], g_hc[H_PP], HK[H_PP].old)) { L("always-on hook: code area not free: off"); return -1; }
+    if (w32(SBEN2, 0) || w32(SBIN2, 0) || hook_write(H_PP)) { L("always-on hook: code write failed: off"); return -1; }
+    if (prw(SPRING2, g_sb2, SB2_N, 1) || prw(SPRING2, cur, SB2_N, 0) || memcmp(cur, g_sb2, SB2_N)) { L("always-on hook: springboard write failed: off"); return -1; }
+    jmp_at(j, PORIG, PSITE, SPRING2, HK[H_PP].nops);
+    if (prw(PSITE, j, 8, 1)) { L("always-on hook: site write failed: off"); return -1; }
+    L("always-on hook added (native calls with the phone closed: NCREQ 4)"); return 0;
+}
+static unsigned pp_mask(int ps) {   // HCORE, and H_PP when its site is ours with this build's springboard
+    if (ps != 1) { if (ps < 0) L("always-on hook: its site has other code: left alone"); return HCORE; }
+    uint8_t c[SB2_N]; if (prw(SPRING2, c, SB2_N, 0) || memcmp(c, g_sb2, SB2_N)) { L("always-on hook: the game's springboard is another build's: left as it is until a game restart"); return HCORE; }
+    return HALL;
+}
 static int adopt(void) {   // every site jumps to our springboards: an earlier phoned's hooks this session
     uint8_t cur[SB_N]; static int tries;
     if (prw(SPRING, cur, SB_N, 0)) return -1;
     if (memcmp(cur, g_sb, SB_N)) { L("the game's hook springboards are another build's: this phoned's hooks wait for a game restart"); g_legacy = 1; stale_write(); return -2; }
+    int ps = pp_site(); unsigned mask = pp_mask(ps);
     unsigned upd = 0; int relayout = rdw(CTLVER) != CTL_LAYOUT;
-    for (int h = 0; h < NHOOK; h++) if (relayout || !hook_same(h)) upd |= 1u << h;
+    for (int h = 0; h < NHOOK; h++) if ((mask >> h & 1) && (relayout || !hook_same(h))) upd |= 1u << h;
     if (upd) {
-        if (!hooks_drain(relayout ? HALL : upd)) {
+        if (!hooks_drain(relayout ? mask : upd)) {
             L("hot update: a game thread was still inside the old code after 5 s (hooks %x off, the game's own code runs): %s", upd, ++tries < 3 ? "trying again" : "left off until the game restarts");
             if (tries < 3) return -1;
             g_legacy = 1; stale_write(); return -2; }
@@ -406,6 +444,8 @@ static int adopt(void) {   // every site jumps to our springboards: an earlier p
         for (int h = 0; h < NHOOK; h++) if (upd >> h & 1) { if (hook_write(h)) { L("hot update: %s code write failed (left off)", HK[h].name); return -1; } L("hot update: %s code replaced while the game runs", HK[h].name); }
         usleep(SETTLE_US);
     }
+    if (ps == 0 && !pp_add()) { mask |= 1u << H_PP; usleep(SETTLE_US); }
+    g_hmask = mask;
     L("adopted the hooks of an earlier run: re-arming with this build's files");
     uint8_t tab[0x40 * NFILES]; file_table(tab);
     // a fresh allocation on the next load (the old buffer is leaked: a swap in flight may still be reading it)
@@ -416,36 +456,37 @@ static int adopt(void) {   // every site jumps to our springboards: an earlier p
         L("took over from app %x: its models and grid entry are dropped", prev); }
     w32(GREQ, 0); w32(GN, 0);
     if (!rdw(SESSION)) w32(SESSION, session_new());
-    if (hooks_on(HALL)) { L("hooks: could not turn them on"); return -1; }
+    if (hooks_on(g_hmask)) { L("hooks: could not turn them on"); return -1; }
     g_nt = 1; return 0;
 }
 static int install(void) {   // into one game session; 0 = hooks in (or adopted), -1 = retry, -2 = refused this session
     { int ok = game_build_ok(); if (ok < 0) return -1; if (!ok) return -2; }
     if (hooks_decode()) return -2;
     uint8_t s[NHOOK][8], j[NHOOK][8], cur[SB_N]; int ours = 0, orig = 0;
-    for (int h = 0; h < NHOOK; h++) {
+    for (int h = 0; h < NCORE; h++) {
         jmp_at(j[h], HK[h].orig, HK[h].site, sb_entry(h), HK[h].nops);
         if (prw(HK[h].site, s[h], 8, 0)) return -1;
         ours += !memcmp(s[h], j[h], 8); orig += !memcmp(s[h], HK[h].orig, 8);
     }
     g_nt = 0; apps_unplace();
-    if (ours == NHOOK) return adopt();
-    if (ours || orig != NHOOK) {
-        L("the game has hooks from an older FruitBasket (before hot updates) or another payload (%d of %d sites ours, %d original): restart the game once", ours, NHOOK, orig);
+    if (ours == NCORE) return adopt();
+    if (ours || orig != NCORE) {
+        L("the game has hooks from an older FruitBasket (before hot updates) or another payload (%d of %d sites ours, %d original): restart the game once", ours, NCORE, orig);
         g_legacy = 1; stale_write(); return -2; }
     // fresh: every site is original, so our areas are unreferenced: free, or earlier builds of our code
     if (prw(SPRING, cur, SB_N, 0) || !(allz(cur, SB_N) || !memcmp(cur, g_sb, SB_N))) { L("springboard area not free: off"); return -2; }
-    for (int h = 0; h < NHOOK; h++) if (!area_free(HK[h].code, g_hn[h], g_hc[h], HK[h].old)) { L("%s code area not free: off", HK[h].name); return -2; }
+    for (int h = 0; h < NCORE; h++) if (!area_free(HK[h].code, g_hn[h], g_hc[h], HK[h].old)) { L("%s code area not free: off", HK[h].name); return -2; }
     if (!area_free(GCAVE, g_gn, g_gc, (const char *const[]){ "\x48\x83\xec\x08", 0 })) { L("grid code area not free: off"); return -2; }
     { uint8_t pre[0x40]; if (prw(CAVE - 0x40, pre, sizeof pre, 0) || !allz(pre, sizeof pre)) { L("load code area not free: off"); return -2; } }
     static const uint8_t z[0x20];
     if (ctl_reset(session_new()) || dw(SBIN, z, sizeof z)) return -1;          // every hook off, no thread counted
-    for (int h = 0; h < NHOOK; h++) if (hook_write(h)) { L("%s code write failed", HK[h].name); return -1; }
+    for (int h = 0; h < NCORE; h++) if (hook_write(h)) { L("%s code write failed", HK[h].name); return -1; }
     if (prw(SPRING, g_sb, SB_N, 1) || prw(SPRING, cur, SB_N, 0) || memcmp(cur, g_sb, SB_N)) { L("springboard write failed"); return -1; }
-    int e = 0; for (int h = 0; h < NHOOK; h++) e |= prw(HK[h].site, j[h], 8, 1);
+    int e = 0; for (int h = 0; h < NCORE; h++) e |= prw(HK[h].site, j[h], 8, 1);
     if (e) { L("hook site write failed: off (the sites written run the game's own code)"); return -2; }
+    { int ps = pp_site(); g_hmask = pp_mask(ps); if (ps == 0 && !pp_add()) g_hmask |= 1u << H_PP; }
     usleep(SETTLE_US);
-    if (hooks_on(HALL)) { L("hooks: could not turn them on"); return -1; }   // (the retry adopts them)
+    if (hooks_on(g_hmask)) { L("hooks: could not turn them on"); return -1; }   // (the retry adopts them)
     g_nt = 1; L("hooks in (springboards %s, layout %08x): %d framework files, %u bytes to allocate", SB_ID, CTL_LAYOUT, NFILES, TOTAL + APPAREA);
     return 0;
 }
@@ -461,7 +502,7 @@ static int fill(void) {          // BUF comes from the game's operator new on th
     w32(READY, 1); L("buffer %lx filled, swaps armed", (unsigned long)b); return 0;
 }
 static void uninstall(void) {   // every hook off (the game's own code runs); the springboards stay for the next phoned
-    L(hooks_drain(HALL) ? "hooks off" : "hooks off (a game thread was still inside one)");
+    L(hooks_drain(g_hmask) ? "hooks off" : "hooks off (a game thread was still inside one)");
 }
 // the game keeps the first screen of a name it showed this session: a different build of it (an update) later made it
 // exit (0x8b). Per game: the build each app showed first and its latest bytes; a later build is shown those until a restart
@@ -1479,7 +1520,7 @@ int main(void) {
     g_f = fopen(PDIR "/phoned.log", "a"); unlink(PDIR "/stop");
     L("---- FruitBasket %s phoned %s start (protocol %d, %d framework files, %u bytes)", FB_VERSION, PHONED_VERSION, PH_VER, NFILES, TOTAL + APPAREA);
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
-    fb_put(PDIR "/version", PHONED_VERSION " hot apps\n", strlen(PHONED_VERSION) + 10);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it)
+    fb_put(PDIR "/version", PHONED_VERSION " hot apps nc\n", strlen(PHONED_VERSION) + 13);   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
     store_ensure();
     guard_load();
