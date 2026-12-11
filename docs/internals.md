@@ -206,8 +206,10 @@ else its defaults (`CARD_LDEF`, or the numbers in `<phoned>/cardlayout`, read an
 takeover; new elements still need a game restart.
 
 Caves (free space in the game's code): NT `0x9369b00`, G `0x936a600`, LOAD `0x936ac40`, EV `0x936b040`,
-springboards `0x936b0c0`, WK `0x936b200`, always-on springboard `0x936b9c0`, PP `0x936ba00`. The host only writes a
-cave whose area is free or already holds our code.
+springboards `0x936b0c0`, WK `0x936b200`, always-on springboard `0x936b9c0`, PP `0x936ba00` (to `0x936bbc0`). The host
+only writes a cave whose area is free or already holds our code. Apps that patch the game themselves take space that
+nobody has claimed and check it is 0 / CC first. Claimed so far: FruityMusic `0x936b780`–`0x936b880`, PedSwitcher
+`0x936bc20`–`0x936bf00`. `0x936bbc0`–`0x936bc20` stays free for FruitBasket.
 
 ## After a game update
 
