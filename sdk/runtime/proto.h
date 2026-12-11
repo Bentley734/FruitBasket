@@ -30,6 +30,7 @@
 #define PH_I_CARD_HOTKEY 0x40  // INT message index: v = 1: Triangle on the home screen opens this (the card) app
 #define PH_I_CARD_SHOW   0x41  // INT message index: v = 0: the app's home screen card (App(card=True)) is hidden
 #define PH_I_PAGE        0x42  // INT message index: v = the page to show (single-screen apps, while on screen; PH_CAP_EXT hosts)
+#define PH_I_CARD_L0     0x48  // INT message indexes 0x48..0x4f: the card's layout value i (framework.CARD_LAYOUT; v < 0: the host's default; FruitBasket 0.2)
 #define PH_EV_LEFT  0x80       // | i: app event i from Left (ui.adjustable rows; Right / Cross send i); app events < 0x60
 #define PH_EV_PAGE  0xE0       // + n: page n of the app was put on screen (host -> app event)
 #define PH_EV_CARD  0xF0       // the card's transport buttons: + 0 prev, 1 play/pause, 2 next (events of the card app)
