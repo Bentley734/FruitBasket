@@ -126,6 +126,10 @@ def credit_logo(kind):
         d.rectangle((214, 370, 298, 470), fill=C)
     return im
 
+def needs_text(reqs):
+    """The Needs screen's list (client.c needs_text builds the same from APP_REQS)."""
+    return '~n~~n~'.join('%s~n~~COLOR_GRAY_MID~%s~s~' % (a, b) for a, b in reqs)
+
 class App:
     def __init__(self, name, slug, glyph, card=False, card_art=None, card_controls=False, header_color='COLOR_THEME_ACCENT_PRIMARY',
                  background='COLOR_BACKGROUND_XDARK', icon=None, icon_corner=0.5, title=None, header_style=None, header_bg=None, header_text_color=None, header_items=None, footer_items=None, footer_height=0, about=None, about_label='About',
@@ -346,9 +350,10 @@ class App:
     def needs_page(self):
         """The screen shown while a requirement is missing (App(requires=...), phone_require())."""
         W = 640; rows = [ui.label('TXT_NeedsTitle', 'Needs', 'WIDGET_HEADER_TEXT', ui.LP(ha='HALIGN_CENTER', m=(0, 60, 0, 0)), color=self.header_color, size=64)]
-        for i, (what, where) in enumerate(self.requires):
-            rows.append(ui.label('TXT_NeedsWhat%d' % i, what, 'WIDGET_HEADER_TEXT', ui.LP(ha='HALIGN_CENTER', m=(0, 40, 0, 0)), color='COLOR_PURE_WHITE', size=44))
-            rows.append(ui.label('TXT_NeedsWhere%d' % i, where, 'WIDGET_SUBHEADER_TEXT', ui.LP(ha='HALIGN_CENTER'), color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', size=34))
+        # one rich text: the requirements, each its name and (gray) where to get it; client.c puts the missing ones
+        # alone in TEXT(0) (needs_text), this default lists them all
+        rows.append(ui.label('TXT_NeedsList', needs_text(self.requires), 'WIDGET_HEADER_TEXT', ui.LP(W - 80, ha='HALIGN_CENTER', m=(0, 40, 0, 0)),
+                             color='COLOR_PURE_WHITE', size=40, binding=ui.bind_text(ui.TEXT(0)), wrap=True, rich=True, halign='CENTER'))
         rows.append(ui.label('TXT_NeedsNote', 'Install it, then open this app again.', 'WIDGET_SUBHEADER_TEXT', ui.LP(ha='HALIGN_CENTER', m=(0, 48, 0, 0)), color='COLOR_TEXT_LIGHT_EMPHASIS_LOW', size=30))
         return ui.stack('STACK_Needs', rows, ui.LP(), padding=12)
     def _needs_screen(self):
@@ -579,6 +584,9 @@ class App:
              '__attribute__((unused)) static const char *const APP_EVENTS[APP_NEVENTS + 1] = {%s};' % ', '.join([q(e) for e in ev] + ['0'])]
         L.append('#define APP_NLINKS %d' % len(ui.LINKS))
         L.append('#define APP_SINGLE %d' % bool(self.single))
+        L.append('__attribute__((unused)) static const char *const APP_REQS[%d][2] = {%s};   // (the Needs screen: name, where)' % (max(len(self.requires), 1),
+                 ', '.join('{%s, %s}' % (q(a), q(b)) for a, b in self.requires) or '{0}'))
+        L.append('#define APP_HAS_REQS 1')
         L.append('#define APP_REQ_HOST %d   // requirement index of FruitBasket %s (PH_CAP_EXT), -1: any host' % (self.req_host, EXT_VERSION))
         L.append('#define APP_TAGGED 1   // its screens\' root names carry the build (host: a new build shows at once)')
         L.append('#define APP_TABS %d' % (0 if not self.tab_hotkey else 3 if self.tab_hotkey is True else self.tab_hotkey))

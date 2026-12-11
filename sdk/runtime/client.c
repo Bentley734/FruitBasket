@@ -114,13 +114,23 @@ static void reregister(const char *why) {
 void phone_require(int i, int met) {
     if (i < 0 || i >= APP_NREQ) return;
     uint32_t u = met ? g_unmet & ~(1u << i) : g_unmet | 1u << i;
-    if (u != g_unmet) { L("requirement %d %s", i, met ? "met" : "missing"); g_unmet = u; }
+    if (u != g_unmet) { L("requirement %d %s", i, met ? "met" : "missing"); g_unmet = u; g_tdirty[0] = 1; }
 }
 int phone_needs(void) { return g_needs; }
+static void needs_text(char *b, size_t n) {   // the Needs screen's TEXT(0): only the missing requirements (app.py needs_text)
+    size_t o = 0; b[0] = 0;
+#ifdef APP_HAS_REQS
+    for (int i = 0; i < APP_NREQ && i < 32; i++) if (g_unmet & 1u << i) {
+        int k = snprintf(b + o, n - o, "%s%s~n~~COLOR_GRAY_MID~%s~s~", o ? "~n~~n~" : "", APP_REQS[i][0], APP_REQS[i][1]);
+        if (k < 0 || (size_t)k >= n - o) break; o += k;
+    }
+#endif
+    (void)o; (void)n;
+}
 static void needs_tick(double t) {   // switch screens once the state has held for 3 s (a flaky check doesn't flap the app)
     if (!APP_NREQ || !g_unmet == !g_needs) { g_tneeds = t; return; }
     if (t - g_tneeds < 3) return;
-    g_needs = !!g_unmet; g_vshown = -1;
+    g_needs = !!g_unmet; g_vshown = -1; g_tdirty[0] = 1;
     reregister(g_needs ? "a requirement is missing: showing the Needs screen" : "requirements met: showing the app");
 }
 static void screen_tick(double t) {   // the screen to register: Needs, else the variant app.c chose, else the app's
@@ -200,7 +210,9 @@ static void send_values(int all) {
     if (g_cshow >= 0 && (all || g_cdirty)) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_SHOW; m.v = g_cshow; tx(&m, sizeof m); g_cdirty = 0; }
     for (int i = 0; i < PHONE_TEXTS; i++) if (all || g_tdirty[i]) {
-        struct ph_text m; memset(&m, 0, sizeof m); hdr(&m.h, PH_TEXT, sizeof m); m.i = i; memcpy(m.s, g_tv[i], PH_TEXTLEN); tx(&m, sizeof m); g_tdirty[i] = 0; }
+        struct ph_text m; memset(&m, 0, sizeof m); hdr(&m.h, PH_TEXT, sizeof m); m.i = i;
+        if (i == 0 && g_needs) needs_text(m.s, PH_TEXTLEN); else memcpy(m.s, g_tv[i], PH_TEXTLEN);   // (the Needs screen's list: its own text 0)
+        tx(&m, sizeof m); g_tdirty[i] = 0; }
 }
 static double g_acked;
 static int g_evs;   // events delivered since the last app_tick
@@ -226,7 +238,7 @@ static void rx(void) {
             if (!g_capsknown || caps != g_caps) { L("host caps %x", caps); g_caps = caps; g_capsknown = 1; }
             if (APP_REQ_HOST >= 0) {   // (the app starts on its Needs screen: its own needs PhoneExt, which an older host lacks)
                 phone_require(APP_REQ_HOST, !!(caps & PH_CAP_EXT));
-                if (!g_unmet && g_needs) { g_needs = 0; L("the host has FruitBasket 0.2.0's limits"); screen_tick(phone_now()); continue; }   // (at once: re-registers with the app's screen)
+                if (!g_unmet && g_needs) { g_needs = 0; g_tdirty[0] = 1; L("the host has FruitBasket 0.2.0's limits"); screen_tick(phone_now()); continue; }   // (at once: re-registers with the app's screen)
             }
             if (!g_reg) { L("registered with the host: app id %x", m.a.app_id); send_values(1); }
             g_reg = 1; g_acked = phone_now();
