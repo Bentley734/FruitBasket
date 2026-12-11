@@ -17,7 +17,7 @@
 #include "app_gen.h"
 #include "install_gen.h"     // APP_ELF, APP_JSON, optional APP_ICON, INC_ELF + INC_JSON
 #if __has_include("inc_gen.h")
-#include "inc_gen.h"         // INC_SLUG, INC_NAME, INC_VERSION
+#include "inc_gen.h"         // INC_SLUG (the payload goes in with the app: one popup, the app's)
 #endif
 #if defined(INC_ELF_SIZE) && !defined(INC_SLUG)
 #error "an included payload needs inc_gen.h (sdk/tools/payload.py --prefix INC)"
@@ -63,9 +63,6 @@ int main(void) {
 #else
     int s = r ? -1 : start();
     snprintf(msg, sizeof msg, r ? "%s %s: install failed" : s ? "%s %s installed (not started: no ELF loader on 9021)" : "%s %s installed", APP_NAME, APP_VERSION);
-#ifdef INC_ELF_SIZE
-    if (!r) { size_t n = strlen(msg); snprintf(msg + n, sizeof msg - n, ", with %s %s", INC_NAME, INC_VERSION); }
-#endif
 #endif
     if (lg) { fprintf(lg, "%s (FruitBasket %s, %u bytes)\n", msg, FB_VERSION, (unsigned)APP_ELF_SIZE); fclose(lg); }
     notify(msg);
