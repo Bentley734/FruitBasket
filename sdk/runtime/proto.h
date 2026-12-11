@@ -3,6 +3,7 @@
 // host answers every REG/PING with an ACK and sends EVENTs. An app the host has not heard from for PH_TIMEOUT seconds
 // (or that sent BYE) is removed. A RESET asks the app to register again (e.g. the host restarted).
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
 #define FB_VERSION  "0.1"
@@ -48,5 +49,15 @@ struct ph_scr { struct ph_hdr h; uint32_t off, n; uint8_t data[PH_CHUNK]; };
 struct ph_int { struct ph_hdr h; uint8_t i, pad[3]; int32_t v; };
 struct ph_text { struct ph_hdr h; uint8_t i, pad[3]; char s[PH_TEXTLEN]; };
 struct ph_pic { struct ph_hdr h; uint8_t idx, gen, pad[2]; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
+
+// Each receipt bit covers one complete chunk. The last chunk may be shorter.
+static inline int ph_pic_chunk_valid(const struct ph_pic *chunk, size_t received, uint32_t picture_size) {
+    const size_t header = offsetof(struct ph_pic, data);
+    if (received < header || chunk->off >= picture_size || chunk->off % PH_CHUNK) return 0;
+    const uint32_t remaining = picture_size - chunk->off;
+    const uint32_t expected = remaining < PH_CHUNK ? remaining : PH_CHUNK;
+    return chunk->n == expected && received - header >= expected;
+}
+
 struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics; };   // pics: bit i = picture i arrived
 struct ph_event { struct ph_hdr h; uint8_t ev, pad[3]; };

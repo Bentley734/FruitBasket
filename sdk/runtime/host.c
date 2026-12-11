@@ -905,13 +905,16 @@ static void net_poll(double t) {
             else if (m.i.i < PH_INTS) { a->iv[m.i.i] = m.i.v; if (g_active == (int)(a - A) && !(a->single && ISLOT(m.i.i) == 9)) set_int(ISLOT(m.i.i), m.i.v); if (g_card == (int)(a - A)) card_update(); } break;
         case PH_TEXT: if (m.x.i < PH_TEXTS) { m.x.s[PH_TEXTLEN - 1] = 0; memcpy(a->tv[m.x.i], m.x.s, PH_TEXTLEN); if (g_active == (int)(a - A)) set_text(TSLOT(m.x.i), m.x.s);
                 if (g_card == (int)(a - A)) card_update(); } break;
-        case PH_PIC: if (m.p.idx < a->npics) { struct pic *p = &a->pic[m.p.idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+        case PH_PIC: if (n >= (ssize_t)offsetof(struct ph_pic, data) && m.p.idx < a->npics) {
+                struct pic *p = &a->pic[m.p.idx];
+                if (!ph_pic_chunk_valid(&m.p, (size_t)n, p->size)) break;
+                uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
                 if (m.p.gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
                     p->gen = m.p.gen; memset(p->got, 0, nch); p->ngot = 0;
                     if (p->done && !p->stage) p->stage = malloc(p->size);
                 }
                 uint8_t *dst = p->done ? p->stage : p->data;
-                if (dst && p->ngot < nch && m.p.off % PH_CHUNK == 0 && m.p.n <= PH_CHUNK && m.p.off + m.p.n <= p->size && n >= (ssize_t)(offsetof(struct ph_pic, data) + m.p.n)) {
+                if (dst && p->ngot < nch) {
                     memcpy(dst + m.p.off, m.p.data, m.p.n);
                     if (!p->got[m.p.off / PH_CHUNK]) { p->got[m.p.off / PH_CHUNK] = 1; p->ngot++; }
                     if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, m.p.idx, p->size); }
