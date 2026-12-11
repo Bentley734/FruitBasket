@@ -30,7 +30,7 @@ _Static_assert(sizeof APP_SLUG < 24 && sizeof APP_NAME < 48 && APP_NEVENTS <= PH
 
 static FILE *g_f;
 double phone_now(void) {
-#if defined(FB_DIGAMMA_DEADLINE) && FB_DIGAMMA_DEADLINE
+#if (defined(FB_DIGAMMA_DEADLINE) && FB_DIGAMMA_DEADLINE) || (defined(FB_PLEXVIDEO_30FPS) && FB_PLEXVIDEO_30FPS)
     struct timespec ts;
     if (!clock_gettime(CLOCK_MONOTONIC, &ts)) return ts.tv_sec + ts.tv_nsec / 1e9;
 #endif
@@ -66,7 +66,10 @@ void phone_text(int i, const char *s) {
 static int g_reg, g_live, g_focused, g_screen_ok; static uint32_t g_token;
 static struct fb_pad_input g_pad;
 static uint32_t g_picture_acks;
-static int g_fast_video, g_extended_pad, g_smooth_video, g_deadline_video;
+static int g_fast_video, g_extended_pad, g_smooth_video, g_deadline_video, g_video_visible, g_plexvideo_30fps;
+static double g_acked;
+
+static int plexvideo_client(void) { return !strcmp(APP_SLUG, "plexvideo"); }
 
 // ---- requirements (App(requires=...)): while one is missing the app registers its "Needs" screen instead ----
 static uint32_t g_unmet; static int g_needs, g_variant, g_vshown; static double g_tneeds;
@@ -77,7 +80,7 @@ static void reregister(const char *why) {
     g_token = g_token * 1103515245u + 12345u;    // a new registration (the host drops the old one)
     g_reg = g_live = g_focused = g_screen_ok = 0;
     g_pad = (struct fb_pad_input){0};
-    g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = 0; g_picture_acks = 0;
+    g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = g_video_visible = g_plexvideo_30fps = 0; g_picture_acks = 0;
 }
 void phone_require(int i, int met) {
     if (i < 0 || i >= APP_NREQ) return;
@@ -147,6 +150,9 @@ static void send_reg(void) {
 #if defined(FB_DIGAMMA_DEADLINE) && FB_DIGAMMA_DEADLINE
     if (!g_needs) m.flags |= PH_REG_DIGAMMA_DEADLINE;
 #endif
+#if defined(FB_PLEXVIDEO_30FPS) && FB_PLEXVIDEO_30FPS
+    if (!g_needs && plexvideo_client()) m.flags |= PH_REG_PLEXVIDEO_30FPS;
+#endif
     for (int i = 0; i < m.npages; i++) m.page_size[i] = g_needs ? g_scrsize : g_psz[i];
     for (int i = 0; i < APP_NPICS; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
     m.build = g_needs ? 0 : build_id();
@@ -190,15 +196,23 @@ static void send_pics(uint32_t have) {     // the pictures the host doesn't have
     }
 }
 double phone_video_interval(void) {
+    if (g_fast_video && plexvideo_client())
+        return g_plexvideo_30fps ? FB_PLEXVIDEO_30_FRAME_SECONDS : FB_PLEXVIDEO_FRAME_SECONDS;
     if (g_smooth_video) return FB_DIGAMMA_SMOOTH_SECONDS;
     return g_fast_video ? FB_DIGAMMA_FRAME_SECONDS : FB_DIGAMMA_FALLBACK_SECONDS;
+}
+int phone_video_supported(void) { return g_reg && g_fast_video; }
+int phone_video_visible(void) {
+    if (!phone_live() || !g_video_visible) return 0;
+    double age = phone_now() - g_acked;
+    return age >= 0 && age <= (plexvideo_client() ? FB_PLEXVIDEO_VISIBLE_SECONDS : PH_TIMEOUT);
 }
 int phone_video_native(void) { return g_smooth_video; }
 int phone_video_deadline(void) { return g_deadline_video; }
 int phone_picture(int i, const void *bc7, uint32_t size) {
     if (i < 0 || i >= APP_NPICS || (bc7 && size != APP_PICS[i].size)) return -1;
-    if (!bc7 && g_smooth_video && i == 0) {
-        // The host restores the home icon on page exit. Drop any unsent gameplay.
+    if (!bc7 && i == 0 && (g_smooth_video || (g_fast_video && plexvideo_client()))) {
+        // The host releases the frame or restores its icon on page exit. Drop the unsent picture.
         free(g_pdata[i]); g_pdata[i] = NULL; g_presend[i] = 0;
         return 0;
     }
@@ -218,12 +232,14 @@ static void pics_tick(double t) {
         }
         report_at = t + 5;
     }
-    if (g_fast_video && (g_picture_acks & 1u) && g_presend[0]) {
-        int due = g_smooth_video ? (g_presend[0] == 2 || t >= retry_at || t < retry_at - FB_DIGAMMA_RETRY_SECONDS)
-                                 : fb_frame_due(t, &fast_next, FB_DIGAMMA_FRAME_SECONDS);
+    if (g_fast_video && (!plexvideo_client() || phone_video_visible()) && (g_picture_acks & 1u) && g_presend[0]) {
+        int immediate = g_smooth_video || g_plexvideo_30fps;
+        double retry_delay = g_plexvideo_30fps ? 2 * FB_PLEXVIDEO_30_FRAME_SECONDS : FB_DIGAMMA_RETRY_SECONDS;
+        int due = immediate ? (g_presend[0] == 2 || t >= retry_at || t < retry_at - retry_delay)
+                            : fb_frame_due(t, &fast_next, phone_video_interval());
         if (due) {
             g_presend[0]--;
-            if (g_smooth_video) retry_at = t + FB_DIGAMMA_RETRY_SECONDS;
+            if (immediate) retry_at = t + retry_delay;
             send_pic(0, g_pgen[0], g_pdata[0] ? g_pdata[0] : APP_PICS[0].data);
         }
     }
@@ -244,7 +260,6 @@ static void send_values(int all) {
     for (int i = 0; i < PHONE_TEXTS; i++) if (all || g_tdirty[i]) {
         struct ph_text m; memset(&m, 0, sizeof m); hdr(&m.h, PH_TEXT, sizeof m); m.i = i; memcpy(m.s, g_tv[i], PH_TEXTLEN); tx(&m, sizeof m); g_tdirty[i] = 0; }
 }
-static double g_acked;
 static int g_evs;   // events delivered since the last app_tick
 int sceUserServiceInitialize(void *); int sceSystemServiceLaunchWebBrowser(const char *uri, void *);
 int phone_open_url(const char *url) {
@@ -263,7 +278,11 @@ static void rx(void) {
             g_reg = 1; g_acked = phone_now();
             if (m.a.live != g_live) L("%s", m.a.live ? "live: on the phone" : "not live (no phone yet)");
             g_live = m.a.live; g_focused = m.a.focused;
-            g_fast_video = !!(m.a.open & PH_CAP_DIGAMMA_VIDEO) && !strcmp(APP_SLUG, "digamma");
+            g_fast_video = !!(m.a.open & PH_CAP_DIGAMMA_VIDEO) && (!strcmp(APP_SLUG, "digamma") || plexvideo_client());
+            g_video_visible = g_fast_video && !!(m.a.open & PH_CAP_VIDEO_FOREGROUND);
+            int plexvideo_30fps = g_fast_video && plexvideo_client() && !!(m.a.open & PH_CAP_PLEXVIDEO_30FPS);
+            if (plexvideo_30fps && !g_plexvideo_30fps) L("FruitBasket enabled 30 fps Plex Video");
+            g_plexvideo_30fps = plexvideo_30fps;
             g_extended_pad = !!(m.a.open & PH_CAP_DIGAMMA_PAD) && !strcmp(APP_SLUG, "digamma");
             int smooth = g_fast_video && !!(m.a.open & PH_CAP_DIGAMMA_SMOOTH);
             if (smooth && !g_smooth_video) L("FruitBasket negotiated native frame timing for Digamma");
@@ -292,7 +311,7 @@ static void rx(void) {
             if (g_reg) L("host asked to register again");
             g_reg = g_live = g_focused = g_screen_ok = 0;
             g_pad = (struct fb_pad_input){0};
-            g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = 0; g_picture_acks = 0;
+            g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = g_video_visible = g_plexvideo_30fps = 0; g_picture_acks = 0;
         }
     }
 }
@@ -330,7 +349,10 @@ int main(void) {
     for (;;) {
         // Wake for inputs or the next scheduled app tick.
         double now = phone_now(), deadline = client_frame_deadline();
+        int fast_plexvideo = g_plexvideo_30fps && phone_video_visible();
+        double app_tick_seconds = fast_plexvideo ? FB_PLEXVIDEO_30_CLIENT_POLL_US / 1000000.0 : APP_TICK_SECONDS;
         int wait = g_smooth_video && phone_live() && fb_pad_fresh(&g_pad, now) ? FB_DIGAMMA_POLL_US : APP_TICK_US;
+        if (fast_plexvideo) wait = fb_wait_us(ttick + app_tick_seconds - now, FB_PLEXVIDEO_30_CLIENT_POLL_US);
         if (g_deadline_video) {
             wait = fb_wait_us(ttick + APP_TICK_SECONDS - now, APP_TICK_US);
             if (deadline && fb_pad_fresh(&g_pad, now)) wait = fb_wait_us(deadline - now, wait);
@@ -338,7 +360,7 @@ int main(void) {
         { fd_set rs; FD_ZERO(&rs); FD_SET(g_sock, &rs); struct timeval w = {0, wait}; select(g_sock + 1, &rs, NULL, NULL, &w); }
         rx();
         double t = phone_now();
-        if (t >= ttick && t - ttick < APP_TICK_SECONDS) {
+        if (t >= ttick && t - ttick < app_tick_seconds) {
             int video_due = g_smooth_video && phone_live() && fb_pad_fresh(&g_pad, phone_now()) &&
                             (g_deadline_video ? (deadline && t + .000001 >= deadline) :
                                                 t - tvideo >= FB_DIGAMMA_POLL_US / 1000000.0 - .0005);
@@ -356,11 +378,12 @@ int main(void) {
         if (g_reg && t - g_acked > PH_TIMEOUT) {
             L("host silent: registering again"); g_reg = g_live = g_focused = g_screen_ok = 0;
             g_pad = (struct fb_pad_input){0};
-            g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = 0; g_picture_acks = 0;
+            g_fast_video = g_extended_pad = g_smooth_video = g_deadline_video = g_video_visible = g_plexvideo_30fps = 0; g_picture_acks = 0;
         }
         if (!g_reg) { if (t - treg > 1) { treg = t; send_reg(); } }
         else {
-            if (t - tping > 1) { tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p); }
+            double ping_interval = g_fast_video && plexvideo_client() ? FB_PLEXVIDEO_HEARTBEAT_SECONDS : 1.0;
+            if (t - tping > ping_interval) { tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p); }
             if (t - tvals > 5) { tvals = t; send_values(1); } else send_values(0);   // all again now and then (UDP)
         }
         app_tick(t); needs_tick(t); screen_tick(t); pics_tick(t);

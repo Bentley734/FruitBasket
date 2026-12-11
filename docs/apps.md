@@ -151,6 +151,14 @@ Digamma's live picture and controller input use player page 1. The SDK client ca
 `FB_DIGAMMA_DEADLINE`. Use `phone_pad_state_extended()` to consume held buttons and press edges from the foreground
 player. The host restores the custom icon after gameplay if it still owns the texture.
 
+Plex Video can register one 128 × 128 BC7 mode-6 picture at slot zero with the `vehicle_weapon_minigun_off` texture
+key. Use a native glyph for its home icon. Check `phone_video_supported()` and submit frames with `phone_picture()`
+while `phone_video_visible()` is true. The host releases the texture when the player leaves the foreground.
+
+The host supports 15 fps by default. Build the Plex Video client with `FB_CLIENT_FAST_TICK=1` and
+`FB_PLEXVIDEO_30FPS=1` to request up to 30 fps. Use `phone_video_interval()` to read the negotiated interval, which
+can be slower on an older host.
+
 ### Events
 
 `button('HELLO_TAP', ...)` gives `EV_HELLO_TAP` in `build/app_gen.h`. Event names are global in the game, so prefix

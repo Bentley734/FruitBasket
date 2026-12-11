@@ -32,7 +32,9 @@ void phone_text(int i, const char *utf8);  // set text i (0..5), up to 511 bytes
 int phone_open_url(const char *url);      // the PS5's web browser on url (the game keeps running behind it); 0: ok
 int phone_picture(int i, const void *bc7, uint32_t size);   // replace picture i (a layout.py slot: PIC_<NAME>) with these
                                            // pixels (BC7, its exact size); NULL = back to the built-in image. -1: bad size
-double phone_video_interval(void);        // Digamma's paced frame interval for the current host
+double phone_video_interval(void);        // paced frame interval for the current host
+int phone_video_supported(void);         // the host admitted this app's live-picture slot
+int phone_video_visible(void);           // the latest host ACK confirms the player page is visible
 int phone_video_native(void);            // submit each newly emulated frame with a smooth-video host
 int phone_video_deadline(void);          // the host accepts deadline-driven Digamma video
 void phone_card_hotkey(int on);            // card app: 1 = Triangle on the home screen opens it (prompt: its name)

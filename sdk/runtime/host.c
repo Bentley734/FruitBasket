@@ -280,7 +280,7 @@ struct app {
     uint32_t build; int stale;             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
     uint64_t want[PH_MAXPICS]; int nwant; double tfree;   // the pictures it registered with (some refused while another app held their texture)
-    int npics, smooth_video, deadline_video;
+    int npics, smooth_video, deadline_video, plexvideo_30fps;
     struct pic {
         uint64_t key; uint32_t size, ngot, frames_received, frames_replaced, frames_incomplete; uint16_t w, h;
         uint8_t fmt, done, gen, clash, frame_pending, showing_frame;
@@ -756,7 +756,7 @@ static uint32_t compat_picture_acks(const struct app *a) {
     for (int i = 0; i < a->npics; i++) if (!a->pic[i].done) pics &= ~(1u << i);
     return pics;
 }
-static int compat_frame_slot(const struct app *a, unsigned i);
+static uint8_t compat_video_caps(const struct app *a);
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
@@ -767,11 +767,7 @@ static void reply(struct app *a, const struct sockaddr_in *to, int type, const c
             // Wait for each admitted static upload; acknowledge suppressed slots
             // so older clients do not repeatedly resend their other pictures.
             m.pics = compat_picture_acks(a);
-            if (compat_frame_slot(a, 0)) {
-                m.open |= PH_CAP_DIGAMMA_VIDEO | PH_CAP_DIGAMMA_PAD;
-                if (a->smooth_video) m.open |= PH_CAP_DIGAMMA_SMOOTH;
-                if (a->deadline_video) m.open |= PH_CAP_DIGAMMA_DEADLINE;
-            }
+            m.open = compat_video_caps(a);
         } else {
             for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i;
         }
@@ -843,7 +839,11 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
     return 0;
 }
 #define DIGAMMA_FRAME_KEY UINT64_C(0x10a999ef905e45be) // phonekit.picture.key("audio_mix_haitian")
+#define PLEXVIDEO_FRAME_KEY UINT64_C(0x99bc66381bd5d511) // phonekit.picture.key("vehicle_weapon_minigun_off")
 static int compat_icon(const char *slug, const struct ph_reg *r) {
+    if (!strcmp(slug, "plexvideo"))
+        return r->npics == 1 && r->pic_key[0] == PLEXVIDEO_FRAME_KEY && r->pic_size[0] == 16384 &&
+               r->pic_w[0] == 128 && r->pic_h[0] == 128 && r->pic_fmt[0] == 0x62;
     if (!r->npics || r->pic_w[0] != 256 || r->pic_h[0] != 256 ||
         r->pic_fmt[0] != 0x62 || r->pic_size[0] != 65536) return 0;
     if (!strcmp(slug, "fruitbasket")) return r->pic_key[0] == 0x4565e7460cd71e92ull;
@@ -855,11 +855,24 @@ static int compat_icon(const char *slug, const struct ph_reg *r) {
            r->pic_fmt[1] == 0x62 && r->pic_size[1] == 16384 ? 2 : 1;
 }
 static int compat_frame_slot(const struct app *a, unsigned i) {
-    return i == 0 && a->npics == 1 && !strcmp(a->slug, "digamma") &&
-           a->pic[0].key == DIGAMMA_FRAME_KEY && a->pic[0].size == 65536;
+    if (i != 0 || a->npics != 1) return 0;
+    if (!strcmp(a->slug, "digamma"))
+        return a->pic[0].key == DIGAMMA_FRAME_KEY && a->pic[0].size == 65536;
+    return !strcmp(a->slug, "plexvideo") && a->pic[0].key == PLEXVIDEO_FRAME_KEY && a->pic[0].size == 16384;
 }
 static int compat_frame_visible(const struct app *a) {
     return live() && g_inapp && g_vpage == 1 && g_active >= 0 && a == &A[g_active];
+}
+static uint8_t compat_video_caps(const struct app *a) {
+    if (!compat_frame_slot(a, 0)) return 0;
+    uint8_t caps = PH_CAP_DIGAMMA_VIDEO;
+    if (compat_frame_visible(a)) caps |= PH_CAP_VIDEO_FOREGROUND;
+    if (!strcmp(a->slug, "digamma")) {
+        caps |= PH_CAP_DIGAMMA_PAD;
+        if (a->smooth_video) caps |= PH_CAP_DIGAMMA_SMOOTH;
+        if (a->deadline_video) caps |= PH_CAP_DIGAMMA_DEADLINE;
+    } else if (a->plexvideo_30fps) caps |= PH_CAP_PLEXVIDEO_30FPS;
+    return caps;
 }
 static int compat_frame_bc7(const uint8_t *pixels, size_t size) {
     for (size_t i = 0; i < size; i += 16)
@@ -988,11 +1001,11 @@ static int compat_frame_tick(struct app *a, struct pic *p) {
     if (tex_find(p) != tex || compat_icon_write(p, mem, image, p->compat_painted)) {
         // An allocation or ownership change ends this lease. Leave those pixels alone.
         p->clash = 1;
-        L("digamma: display update rejected by texture guard");
+        L("%s: display update rejected by texture guard", a->slug);
         return 0;
     }
-    if (visible && !p->showing_frame) L("digamma: live display accepted");
-    if (!visible && !p->mem) L("compatibility icon: digamma");
+    if (visible && !p->showing_frame) L("%s: live display accepted", a->slug);
+    if (!visible && !p->mem) L("compatibility icon: %s", a->slug);
     p->mem = mem;
     p->showing_frame = visible;
     memcpy(p->compat_painted, image, p->size);
@@ -1002,6 +1015,8 @@ static double next_digamma_paint;
 static void digamma_video_tick(double t) {
     static double report_start, paint_total, paint_peak;
     static unsigned painted;
+    static int last_visible = -1;
+    int visible = -1;
     for (int k = 0; k < PH_MAXAPPS; k++) {
         struct app *a = &A[k];
         if (!a->used || !compat_frame_slot(a, 0)) continue;
@@ -1009,12 +1024,18 @@ static void digamma_video_tick(double t) {
         if (!compat_frame_visible(a)) {
             p->frame_pending = 0;
             if (!p->icon || p->showing_frame) compat_frame_tick(a, p);
-            next_digamma_paint = report_start = paint_total = paint_peak = 0;
-            painted = p->frames_received = p->frames_replaced = p->frames_incomplete = 0;
+            p->frames_received = p->frames_replaced = p->frames_incomplete = 0;
             continue;
         }
+        visible = k;
+        if (visible != last_visible) {
+            next_digamma_paint = report_start = paint_total = paint_peak = 0;
+            painted = 0;
+        }
         if (!report_start) report_start = t;
-        double interval = a->smooth_video ? FB_DIGAMMA_SMOOTH_SECONDS : FB_DIGAMMA_FRAME_SECONDS;
+        double interval = a->plexvideo_30fps ? FB_PLEXVIDEO_30_FRAME_SECONDS :
+                          !strcmp(a->slug, "plexvideo") ? FB_PLEXVIDEO_FRAME_SECONDS :
+                          a->smooth_video ? FB_DIGAMMA_SMOOTH_SECONDS : FB_DIGAMMA_FRAME_SECONDS;
         if (a->deadline_video) interval = FB_DIGAMMA_NATIVE_MIN_SECONDS;
         if (p->frame_pending && !p->clash && fb_frame_due(t, &next_digamma_paint, interval)) {
             double start = video_now();
@@ -1026,8 +1047,8 @@ static void digamma_video_tick(double t) {
             }
         }
         if (t - report_start >= 5) {
-            if (p->frames_received || p->frames_incomplete) L("digamma: wrote %u frames in %.1f s (%u received, %u superseded, %u incomplete, paint %.2f ms avg / %.2f ms peak)",
-                                      painted, t - report_start, p->frames_received, p->frames_replaced,
+            if (p->frames_received || p->frames_incomplete) L("%s: wrote %u frames in %.1f s (%u received, %u superseded, %u incomplete, paint %.2f ms avg / %.2f ms peak)",
+                                      a->slug, painted, t - report_start, p->frames_received, p->frames_replaced,
                                       p->frames_incomplete,
                                       painted ? 1000 * paint_total / painted : 0.0, 1000 * paint_peak);
             report_start = t;
@@ -1035,6 +1056,8 @@ static void digamma_video_tick(double t) {
             paint_total = paint_peak = 0;
         }
     }
+    last_visible = visible;
+    if (visible < 0) next_digamma_paint = 0;
 }
 static void compat_pics_tick(double t) {          // every 0.5 s: find each finished picture's texture, paint it, keep it painted
     static double tl; if (t - tl < 0.5 || g_pid < 0) return; tl = t;
@@ -1197,12 +1220,15 @@ static void net_poll(double t) {
                 p->data = malloc(p->size); p->got = calloc((p->size + PH_CHUNK - 1) / PH_CHUNK, 1);
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
                 a->npics++;
-                if (FB_COMPAT_PHONE_ICONS && (m.r.flags & PH_REG_DIGAMMA_ICON) && compat_frame_slot(a, i))
+                if (FB_COMPAT_PHONE_ICONS && (m.r.flags & PH_REG_DIGAMMA_ICON) &&
+                    !strcmp(a->slug, "digamma") && compat_frame_slot(a, i))
                     p->icon = malloc(p->size);
             }
-            a->smooth_video = FB_COMPAT_PHONE_ICONS && a->single && compat_frame_slot(a, 0) &&
+            a->smooth_video = FB_COMPAT_PHONE_ICONS && a->single && !strcmp(a->slug, "digamma") && compat_frame_slot(a, 0) &&
                               (m.r.flags & PH_REG_DIGAMMA_SMOOTH);
             a->deadline_video = a->smooth_video && (m.r.flags & PH_REG_DIGAMMA_DEADLINE);
+            a->plexvideo_30fps = FB_COMPAT_PHONE_ICONS && a->single && !strcmp(a->slug, "plexvideo") &&
+                                 compat_frame_slot(a, 0) && (m.r.flags & PH_REG_PLEXVIDEO_30FPS);
             L("app %s (%s) registered: id %x, glyph %u, %u events, screen %u bytes, %d pictures", a->slug, a->name, a->id, a->glyph, a->nev, a->ssize, a->npics);
             reply(a, &from, PH_ACK, a->slug, a->token); continue;
         }
@@ -1293,7 +1319,7 @@ static void digamma_pad_tick(void) {
     static uint32_t token;
     int index = -1;
     if (!g_held && g_active >= 0 && g_active < PH_MAXAPPS &&
-        compat_frame_slot(&A[g_active], 0) && A[g_active].single &&
+        !strcmp(A[g_active].slug, "digamma") && compat_frame_slot(&A[g_active], 0) && A[g_active].single &&
         !A[g_active].stale && compat_frame_visible(&A[g_active]))
         index = g_active;
 
@@ -1319,17 +1345,21 @@ static void digamma_pad_tick(void) {
     if (!held) armed = 1;
     digamma_pad_reply(&A[index], 1, armed ? held : 0);
 }
-static int digamma_smooth_play(void) {
-    if (g_held || g_active < 0 || g_active >= PH_MAXAPPS) return 0;
+enum video_service_mode { VIDEO_NORMAL, VIDEO_DIGAMMA_SMOOTH, VIDEO_DIGAMMA_DEADLINE, VIDEO_PLEXVIDEO_30FPS };
+
+static enum video_service_mode video_service_mode(void) {
+    if (g_held || g_active < 0 || g_active >= PH_MAXAPPS) return VIDEO_NORMAL;
     const struct app *a = &A[g_active];
-    if (!a->used || !a->smooth_video || a->stale || !compat_frame_visible(a)) return 0;
-    return a->deadline_video ? 2 : 1;
+    if (!a->used || a->stale || !compat_frame_visible(a)) return VIDEO_NORMAL;
+    if (a->plexvideo_30fps) return VIDEO_PLEXVIDEO_30FPS;
+    if (!a->smooth_video) return VIDEO_NORMAL;
+    return a->deadline_video ? VIDEO_DIGAMMA_DEADLINE : VIDEO_DIGAMMA_SMOOTH;
 }
 
-static void digamma_video_wait(double full_tick) {
+static void wait_for_video(double full_tick, int poll_us) {
     const struct pic *pic = &A[g_active].pic[0];
     double now = video_now();
-    int wait = fb_wait_us(full_tick + .020 - now, FB_DIGAMMA_POLL_US);
+    int wait = fb_wait_us(full_tick + .020 - now, poll_us);
     if (pic->frame_pending && !pic->clash) wait = fb_wait_us(next_digamma_paint - now, wait);
     fd_set readable;
     FD_ZERO(&readable); FD_SET(g_sock, &readable);
@@ -1679,15 +1709,17 @@ int main(void) {
     struct stat st;
     double full_tick = 0;
     while (1) {
-        const int smooth = FB_COMPAT_PHONE_ICONS && state == 2 ? digamma_smooth_play() : 0;
-        if (smooth == 2) digamma_video_wait(full_tick);
-        else usleep(smooth ? FB_DIGAMMA_POLL_US : state == 2 ? 20000 : 5000);
+        enum video_service_mode mode = FB_COMPAT_PHONE_ICONS && state == 2 ? video_service_mode() : VIDEO_NORMAL;
+        if (mode == VIDEO_PLEXVIDEO_30FPS) wait_for_video(full_tick, FB_PLEXVIDEO_30_HOST_POLL_US);
+        else if (mode == VIDEO_DIGAMMA_DEADLINE) wait_for_video(full_tick, FB_DIGAMMA_POLL_US);
+        else usleep(mode == VIDEO_DIGAMMA_SMOOTH ? FB_DIGAMMA_POLL_US : state == 2 ? 20000 : 5000);
         double t = phone_now();
         net_poll(t);
         double video_time = video_now();
         // Keep all other host work on its normal cadence while servicing gameplay.
-        if (smooth && video_time >= full_tick && video_time - full_tick < 0.020) {
-            digamma_service_video(video_time, smooth == 2);
+        if (mode != VIDEO_NORMAL && video_time >= full_tick && video_time - full_tick < 0.020) {
+            if (mode == VIDEO_PLEXVIDEO_30FPS) digamma_video_tick(video_time);
+            else digamma_service_video(video_time, mode == VIDEO_DIGAMMA_DEADLINE);
             continue;
         }
         full_tick = video_time;
@@ -1769,7 +1801,7 @@ int main(void) {
         focus_tick(t); fpage_tick(t);
         if (g_active >= 0) screen_switch(g_active);   // no-op while TAB[3] already holds the active app's page
         if (FB_COMPAT_PHONE_ICONS) {
-            digamma_service_video(video_now(), digamma_smooth_play() == 2);
+            digamma_service_video(video_now(), video_service_mode() == VIDEO_DIGAMMA_DEADLINE);
         }
         values_sync();
     }

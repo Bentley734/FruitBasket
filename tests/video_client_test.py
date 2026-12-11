@@ -1,4 +1,4 @@
-"""Check that the SDK client sends the latest complete Digamma frame."""
+"""Check that the SDK client sends the latest complete phone video frame."""
 
 import argparse
 from pathlib import Path
@@ -27,8 +27,13 @@ harness = r'''
 static uint8_t initial[2 * PH_CHUNK], frame[sizeof initial];
 static struct { uint32_t size; const uint8_t *data; } APP_PICS[1] = { {sizeof initial, initial} };
 static int g_reg = 1, g_fast_video = 1, g_smooth_video, g_deadline_video, packets, waits;
+static int plexvideo, g_video_visible, g_plexvideo_30fps;
+static double g_acked = 3.0, mock_now = 3.0;
 static uint32_t g_picture_acks;
 static uint8_t submitted, generation;
+static int plexvideo_client(void) { return plexvideo; }
+static int phone_live(void) { return g_reg; }
+static double phone_now(void) { return mock_now; }
 static void hdr(struct ph_hdr *h, int type, size_t len) {
     *h = (struct ph_hdr){ .type = type, .len = (uint16_t)len };
 }
@@ -106,8 +111,58 @@ int main(void) {
     assert(phone_picture(0, NULL, 0) == 0);
     pics_tick(1.55);
     assert(packets == 18 && !g_presend[0]);
+
+    plexvideo = 1;
+    g_smooth_video = g_deadline_video = 0;
+    assert(phone_video_supported() && !phone_video_visible());
+    assert(phone_video_interval() == FB_PLEXVIDEO_FRAME_SECONDS);
+    memset(frame, 0x99, sizeof frame);
+    assert(phone_picture(0, frame, sizeof frame) == 0);
+    pics_tick(3.0);
+    assert(packets == 18);
+    g_video_visible = 1;
+    assert(phone_video_visible());
+    pics_tick(3.10);
+    assert(packets == 20 && submitted == 0x99);
+    memset(frame, 0xaa, sizeof frame);
+    assert(phone_picture(0, frame, sizeof frame) == 0);
+    pics_tick(3.14);
+    assert(packets == 20);
+    pics_tick(3.17);
+    assert(packets == 22 && submitted == 0xaa);
+    mock_now += 0.36;
+    assert(!phone_video_visible() && phone_video_supported());
+    g_video_visible = 0;
+    assert(phone_picture(0, NULL, 0) == 0);
+    pics_tick(3.25);
+    assert(packets == 22 && !g_presend[0] && !g_pdata[0]);
+
+    g_plexvideo_30fps = g_video_visible = 1;
+    g_acked = mock_now = 4.0;
+    assert(phone_video_interval() == FB_PLEXVIDEO_30_FRAME_SECONDS);
+    int first = packets;
+    for (unsigned i = 0; i < 120; ++i) {
+        double now = 4.0 + i * FB_PLEXVIDEO_30_FRAME_SECONDS;
+        if (i % 3 == 0) g_acked = now;
+        mock_now = now;
+        memset(frame, (int)i, sizeof frame);
+        assert(phone_picture(0, frame, sizeof frame) == 0);
+        pics_tick(now);
+        assert(submitted == i && packets == first + (int)(2 * (i + 1)));
+        pics_tick(now + .008);
+        assert(packets == first + (int)(2 * (i + 1)));  // the retry stays out of a fresh frame's way
+    }
+    double retry = mock_now + 2 * FB_PLEXVIDEO_30_FRAME_SECONDS;
+    pics_tick(retry - .001);
+    assert(packets == first + 240);
+    pics_tick(retry);
+    assert(packets == first + 242 && !g_presend[0]);
+    g_plexvideo_30fps = 0;
+    assert(phone_video_interval() == FB_PLEXVIDEO_FRAME_SECONDS);
+    g_reg = 0;
+    assert(!phone_video_supported() && !phone_video_visible());
     free(g_pdata[0]);
-    puts("Video client preserves registration, coalesces queued frames, retries, and falls back");
+    puts("Video client preserves registration, coalesces queued frames, and sends 30 fps with bounded retries");
     return 0;
 }
 '''

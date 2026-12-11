@@ -43,10 +43,13 @@ struct ph_reg { struct ph_hdr h; char name[48]; uint8_t glyph, nev, card, card_a
 #define PH_REG_DIGAMMA_ICON 2 // flags: Digamma's generation-zero image is also its home-screen icon
 #define PH_REG_DIGAMMA_SMOOTH 4 // flags: Digamma drives updates from the emulator's frame clock
 #define PH_REG_DIGAMMA_DEADLINE 8 // flags: Digamma uses its native-frame deadline on a matching host
-#define PH_CAP_DIGAMMA_VIDEO 0x80   // optional bit in ph_ack.open for the admitted Digamma frame slot
+#define PH_REG_PLEXVIDEO_30FPS 0x10 // flags: the Plex Video client can submit up to 30 frames per second
+#define PH_CAP_DIGAMMA_VIDEO 0x80   // optional bit in ph_ack.open for an admitted video frame slot
 #define PH_CAP_DIGAMMA_PAD 0x40     // held_hi is populated on the admitted Digamma slot
 #define PH_CAP_DIGAMMA_SMOOTH 0x20  // the host services Digamma video between normal host ticks
 #define PH_CAP_DIGAMMA_DEADLINE 0x10 // the host wakes for incoming frames and has a higher video ceiling
+#define PH_CAP_VIDEO_FOREGROUND 0x08 // an admitted frame slot is currently visible on the phone
+#define PH_CAP_PLEXVIDEO_30FPS 0x04 // the host scheduled the admitted Plex Video slot at up to 30 fps
 // pictures: key = the texture's 64-bit key, w x h, fmt (0x62 BC7) and size of the encoded pixels; sent in PIC chunks
 // card: 1 = the app wants the home-screen card (it shows its text 0, text 1, int 0 of int 1), | 2 = with transport buttons
 // (play/pause shows bit 0 of int 2 as playing; they arrive as events PH_EV_CARD + 0 prev, 1 play/pause, 2 next);

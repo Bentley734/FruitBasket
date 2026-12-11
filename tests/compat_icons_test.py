@@ -22,6 +22,7 @@ key_scope = {"struct": struct, "M64": (1 << 64) - 1}
 exec(compile(key_code, "phonekit.picture.key", "exec"), key_scope)
 assert key_scope["key"]("vehicle_underglow_off") == 0x256f03666f21b940
 assert key_scope["key"]("audio_mix_haitian") == 0x10a999ef905e45be
+assert key_scope["key"]("vehicle_weapon_minigun_off") == 0x99bc66381bd5d511
 
 harness = r'''
 #include <assert.h>
@@ -39,7 +40,7 @@ struct pic {
     uint8_t fmt, done, gen, clash, frame_pending, showing_frame;
     uint8_t *data, *got, *orig, *stage, *compat_painted, *icon; uint64_t tex, mem;
 };
-struct app { int used, nwant, npics, smooth_video, deadline_video; char slug[24]; struct pic pic[PH_MAXPICS]; };
+struct app { int used, nwant, npics, smooth_video, deadline_video, plexvideo_30fps; char slug[24]; struct pic pic[PH_MAXPICS]; };
 static struct app A[PH_MAXAPPS];
 static int g_vpage, g_inapp, g_active = -1, g_pid = 100;
 static int live(void) { return 1; }
@@ -227,6 +228,74 @@ static void digamma_icon(void) {
     free(p->got);
     memset(a, 0, sizeof *a);
 }
+static void plexvideo_frames(void) {
+    struct app *a = &A[0];
+    *a = (struct app){.used = 1, .nwant = 1, .npics = 1, .slug = "plexvideo"};
+    A[1] = (struct app){.used = 1, .nwant = 1, .npics = 1, .slug = "digamma",
+                         .smooth_video = 1, .deadline_video = 1};
+    A[1].pic[0].key = DIGAMMA_FRAME_KEY;
+    A[1].pic[0].size = 65536;
+    struct pic *p = &a->pic[0];
+    p->key = PLEXVIDEO_FRAME_KEY;
+    p->size = 16384;
+    p->data = malloc(p->size);
+    p->got = calloc(p->size / PH_CHUNK, 1);
+    assert(p->data && p->got && compat_frame_slot(a, 0));
+    g_active = 0;
+    g_inapp = 1;
+    g_vpage = 0;
+    memset(pixels, 0x10, sizeof pixels);
+    frame_chunks(a, 0, 0x45, 4);
+    assert(p->done && !p->frame_pending && !compat_frame_visible(a));
+    assert(compat_video_caps(a) == PH_CAP_DIGAMMA_VIDEO);
+    frame_chunks(a, 1, 0x46, 4);
+    assert(!p->frame_pending);
+
+    g_vpage = 1;
+    assert(compat_frame_visible(a) && !compat_frame_visible(&A[1]));
+    assert(compat_video_caps(a) == (PH_CAP_DIGAMMA_VIDEO | PH_CAP_VIDEO_FOREGROUND));
+    assert(compat_video_caps(&A[1]) == (PH_CAP_DIGAMMA_VIDEO | PH_CAP_DIGAMMA_PAD |
+                                        PH_CAP_DIGAMMA_SMOOTH | PH_CAP_DIGAMMA_DEADLINE));
+    frame_chunks(a, 1, 0x46, 4);
+    digamma_video_tick(4.00);
+    assert(!p->frame_pending && pixels[1] == 0x46 && pixels[16384] == 0x10);
+    frame_chunks(a, 2, 0x47, 4);
+    digamma_video_tick(4.04);
+    assert(p->frame_pending && pixels[1] == 0x46);  // an idle Digamma cannot reset the active clock
+    digamma_video_tick(4.07);
+    assert(!p->frame_pending && pixels[1] == 0x47);
+    g_vpage = 0;
+    digamma_video_tick(4.08);
+    assert(!p->mem && pixels[1] == 0x10);
+
+    a->plexvideo_30fps = 1;
+    assert(compat_video_caps(a) == (PH_CAP_DIGAMMA_VIDEO | PH_CAP_PLEXVIDEO_30FPS));
+    g_vpage = 1;
+    assert(compat_video_caps(a) == (PH_CAP_DIGAMMA_VIDEO | PH_CAP_VIDEO_FOREGROUND | PH_CAP_PLEXVIDEO_30FPS));
+    unsigned submitted = 0, presented = 0;
+    for (unsigned tick = 0; tick < 2500; ++tick) {
+        double now = 5.0 + tick * .004;
+        if (now + .000001 >= 5.0 + submitted * FB_PLEXVIDEO_30_FRAME_SECONDS) {
+            uint8_t gen = (uint8_t)(3 + submitted % 255);
+            if (submitted >= 253) gen = (uint8_t)(submitted - 252);
+            frame_chunks(a, gen, (uint8_t)(0x20 + submitted % 113), 4);
+            submitted++;
+        }
+        int pending = p->frame_pending;
+        digamma_video_tick(now);
+        presented += pending && !p->frame_pending;
+    }
+    assert(submitted == 300 && presented == 300);
+    assert(pixels[16384] == 0x10);
+    g_vpage = 0;
+    digamma_video_tick(15.0);
+    assert(!p->mem && pixels[1] == 0x10);
+    compat_pics_reset(a);
+    free(p->data);
+    free(p->got);
+    memset(A, 0, sizeof A);
+}
+
 int main(void) {
     struct ph_reg reg = {0};
     reg.npics = 3;
@@ -257,6 +326,13 @@ int main(void) {
     assert(!compat_icon("fruityfish", &reg));
     reg.pic_key[0]++;
     assert(!compat_icon("digamma", &reg));
+    reg.pic_key[0] = PLEXVIDEO_FRAME_KEY;
+    reg.pic_size[0] = 16384;
+    reg.pic_w[0] = reg.pic_h[0] = 128;
+    assert(compat_icon("plexvideo", &reg) == 1 && !compat_icon("digamma", &reg));
+    reg.pic_size[0]++; assert(!compat_icon("plexvideo", &reg)); reg.pic_size[0]--;
+    reg.pic_w[0]++; assert(!compat_icon("plexvideo", &reg)); reg.pic_w[0]--;
+    reg.npics++; assert(!compat_icon("plexvideo", &reg));
     struct pic p = { .tex = 2, .size = sizeof image, .data = image };
     memset(image, 0x6a, sizeof image);
     memset(pixels, 0x11, sizeof pixels);
@@ -299,6 +375,7 @@ int main(void) {
     transfer_and_reset();
     digamma_frames();
     digamma_icon();
+    plexvideo_frames();
     puts("Compatibility icons, scoped video uploads, home icon transitions and guarded restoration passed");
     return 0;
 }
