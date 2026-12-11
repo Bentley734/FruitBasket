@@ -69,3 +69,5 @@ Payloads without a phone app can ship an installer too, with [`sdk/payload.mk`](
 - Made by [Nick's Works](https://x.com/Nicks_Works) (me!)
 
 GPL-3.0 ([LICENSE](LICENSE)).
+
+Not affiliated with Rockstar Games, Take-Two or Sony. GTA and iFruit are trademarks of Take-Two Interactive.
