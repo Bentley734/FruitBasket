@@ -3,20 +3,18 @@
 ## 0.2.1
 
 ### Added
-- Store updates itself: apps and payloads released on GitHub reach FruitBasket-repo hourly, or at once on release
-- Repo mirrors phone apps from GitHub releases, not just payloads
-- Payloads marked `"update": "live"` update mid-game (FruityMusic radio)
-- PS5 popup when a payload update needs the game closed or a PS5 restart
-- Package page says when an app or payload loads and updates
+- Some payloads now update while you play, starting with FruityMusic radio
+- A PS5 notification says when an update needs the game closed or a PS5 restart
+- App pages say when an app loads and when it updates
+- New app releases on GitHub reach the store by themselves
 
 ### Changed
-- FruityMusic comes from its GitHub release instead of a local build
-- Needs screen lists only what's missing
-- phoned update no longer needs a game restart
+- FruitBasket updates no longer need a game restart
+- Apps that need something you don't have only list what's missing
 
 ### Fixed
-- Closing an app no longer restores pictures onto textures the game reused ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
-- Picture writes that fail part-way get retried
+- Closing an app could leave wrong pictures in the game ([#4](https://github.com/hadobedo/FruitBasket/pull/4), thanks [Bentley734](https://github.com/Bentley734))
+- Pictures that stopped loading part-way now finish
 
 ## 0.2.0
 
