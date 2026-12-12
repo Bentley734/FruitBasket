@@ -18,14 +18,15 @@ LLVM_CONFIG ?= $(shell command -v llvm-config 2>/dev/null)
 export LLVM_CONFIG
 
 CC      := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
-CFLAGS  := -target x86_64-sie-ps5 -Wl,--build-id=sha1 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B)
+APP_CFLAGS ?=
+CFLAGS  := -target x86_64-sie-ps5 -Wl,--build-id=sha1 -O2 -Wall -Wno-unused-function -I$(RT) -I$(B) $(APP_CFLAGS)
 APP_SRCS ?=
 APP_LIBS ?=
 LAYOUT_DEPS := $(wildcard $(SDK_DIR)/layout/phonekit/*.py)
 
 all: $(B)/$(APP).elf
 
-$(B)/$(APP).elf: app.c $(APP_SRCS) $(RT)/client.c $(RT)/phone.h $(RT)/proto.h $(B)/screen.h $(B)/app_gen.h $(B)/pictures.h
+$(B)/$(APP).elf: app.c $(APP_SRCS) $(RT)/client.c $(RT)/phone.h $(RT)/proto.h $(RT)/pad_input.h $(B)/screen.h $(B)/app_gen.h $(B)/pictures.h
 	$(CC) $(CFLAGS) -o $@ $(RT)/client.c app.c $(APP_SRCS) $(APP_LIBS) -lSceSystemService -lSceUserService
 
 $(B)/screen.h $(B)/app_gen.h $(B)/pictures.h $(B)/app.json &: layout.py $(LAYOUT_DEPS) $(RT)/proto.h

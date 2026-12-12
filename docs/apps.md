@@ -156,6 +156,24 @@ pictures a reserved set (`picture.RESERVED`). Images every app draws the same (l
 `picture.SHARED`. Build every app against the same SDK: an older copy's logo pixels differ, and only one app paints a
 shared texture.
 
+### Foreground pictures and controller input
+
+A single-screen app can set `APP_CFLAGS := -DPHONE_LIVE_PAGE=1` in its Makefile before including `sdk/app.mk`.
+This reserves picture slot zero as a 256 × 256 BC7 mode-6 image for that page. Register the image normally
+with `app.picture()` and use `phone_picture(0, pixels, size)` to submit the latest frame. The host updates the
+image on the selected foreground page. Passing `NULL` for the live slot discards the queued frame. The host
+restores the registered image when the page leaves the foreground. Ordinary static pictures keep their usual behavior.
+
+Check `phone_live_picture_supported()` after registration and `phone_live_picture_visible()` before producing
+frames. The opt-in is backward compatible on the wire. Older hosts still register the app and report the live
+picture capability as unavailable.
+
+While the host tracks that page as foreground, `phone_pad_state(&held, &pressed)` returns a fresh DualSense snapshot. `held` has
+the current `PHONE_PAD_*` mask. `pressed` includes new presses since the last read. Both are zero when input
+is unavailable. The first release after opening the page clears its opening press, and the phone's navigation
+events remain available. Putting away the phone directly from a live page still needs console verification.
+If closing the phone produces no navigation event, the host may retain the last foreground page.
+
 ### Events
 
 `button('HELLO_TAP', ...)` gives `EV_HELLO_TAP` in `build/app_gen.h`. Event names are global in the game, so prefix

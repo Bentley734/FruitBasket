@@ -38,7 +38,18 @@ void phone_page(int n);                    // single-screen apps: show page n (i
 uint32_t phone_host_caps(void);            // the host's PH_CAP_* (proto.h): PH_CAP_EXT = FruitBasket 0.2's limits; 0 = older
 int phone_open_url(const char *url);      // the PS5's web browser on url (the game keeps running behind it); 0: ok
 int phone_picture(int i, const void *bc7, uint32_t size);   // replace picture i (a layout.py slot: PIC_<NAME>) with these
-                                           // pixels (BC7, its exact size); NULL = back to the built-in image. -1: bad size
+                                           // pixels (BC7, its exact size). -1: bad size
+                                           // NULL restores the built-in image for static slots. For a live slot it
+                                           // discards the queued frame. The host restores its image when the page ends.
+int phone_live_picture_supported(void);    // host accepted this app's PHONE_LIVE_PAGE registration
+int phone_live_picture_visible(void);      // the host tracks its live picture page as foreground
+int phone_pad_state(uint16_t *held, uint16_t *pressed); // fresh foreground DualSense sample, 0 when unavailable
+enum phone_pad_button {
+    PHONE_PAD_L3 = 0x0002, PHONE_PAD_R3 = 0x0004, PHONE_PAD_OPTIONS = 0x0008,
+    PHONE_PAD_UP = 0x0010, PHONE_PAD_RIGHT = 0x0020, PHONE_PAD_DOWN = 0x0040, PHONE_PAD_LEFT = 0x0080,
+    PHONE_PAD_L2 = 0x0100, PHONE_PAD_R2 = 0x0200, PHONE_PAD_L1 = 0x0400, PHONE_PAD_R1 = 0x0800,
+    PHONE_PAD_TRIANGLE = 0x1000, PHONE_PAD_CIRCLE = 0x2000, PHONE_PAD_CROSS = 0x4000, PHONE_PAD_SQUARE = 0x8000,
+};
 void phone_card_hotkey(int on);            // card app: 1 = Triangle on the home screen opens it (prompt: its name)
 void phone_card_show(int on);              // card app: 0 = its card is hidden from the home screen (default 1)
 int phone_live(void);                      // 1 while the host has the app and the game's phone is ready for it

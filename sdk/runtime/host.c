@@ -360,10 +360,16 @@ struct app {
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
     uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre; char painted[65]; } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
+    uint8_t live_picture, live_page, live_visible;
+    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre; char painted[65];
+        uint8_t *live_frame, *live_pixels;   // complete next frame, and what we last painted
+        uint8_t live_pending, live_blocked;
+        double live_due;
+    } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good static write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
+static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static uint64_t g_abump;                   // next free byte of the app area (offset from BUF)
 
 // ---- load + event hooks, file swap ----
@@ -1000,11 +1006,19 @@ static void wk_poll(uint32_t *seen) {
 }
 
 // ---- apps over UDP ----
+static int live_page_visible(const struct app *a) {
+    return a->live_picture && a->ready && !a->stale && live() && g_inapp && g_active >= 0 &&
+           a == &A[g_active] && g_vpage == a->live_page;
+}
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
     m.caps = PH_CAP_EXT; m.game = g_pid > 0 ? g_pid : 0;
     if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); }
+    if (a && a->live_picture) {
+        m.caps |= PH_CAP_LIVE_PAGE | PH_CAP_PAD;
+        if (live_page_visible(a)) m.caps |= PH_CAP_LIVE_VISIBLE;
+    }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
 // ---- pictures: an app's images painted into borrowed game textures (phonekit/picture.py) ----
@@ -1062,7 +1076,7 @@ static struct pic *pic_other(uint64_t key, const struct app *except) {   // anot
 }
 static int pic_painted_by_other(const struct pic *p, const uint8_t first[16]) {   // what is in the texture now is another app's image?
     for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) { const struct pic *q = &A[k].pic[i];
-        if (q != p && q->key == p->key && q->data && !memcmp(first, q->data, 16)) return 1; }
+        if (q != p && q->key == p->key && q->data && !memcmp(first, q->live_pixels ? q->live_pixels : q->data, 16)) return 1; }
     return 0;
 }
 static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or claimed) by a picture in another texture name?
@@ -1081,22 +1095,33 @@ static int pic_paint(struct pic *p, uint64_t mem) {
     return rc;
 }
 static int pic_restore_matches(const struct pic *p) {
+    const uint8_t *pixels = p->live_pixels;
     uint64_t mem;
-    if (!p->painted[0] || !p->mem || tex_find(p) != p->owned || !tex_check(p->owned, p, &mem) || mem != p->mem) return 0;
+    if ((!pixels && !p->painted[0]) || !p->mem || tex_find(p) != p->owned || !tex_check(p->owned, p, &mem) || mem != p->mem) return 0;
     struct sha256 h; sha256_init(&h); static uint8_t b[4096]; char cur[65];
     for (uint32_t off = 0; off < p->size; ) {
         uint32_t n = p->size - off < sizeof b ? p->size - off : (uint32_t)sizeof b;
         if (dr(mem + off, b, n)) return 0;
-        sha256_update(&h, b, n); off += n;
+        if (pixels) { if (memcmp(b, pixels + off, n)) return 0; }
+        else sha256_update(&h, b, n);
+        off += n;
     }
     sha256_hex(&h, cur);
-    return !strcmp(cur, p->painted) && tex_find(p) == p->owned && tex_check(p->owned, p, &mem) && mem == p->mem;
+    return (pixels || !strcmp(cur, p->painted)) && tex_find(p) == p->owned && tex_check(p->owned, p, &mem) && mem == p->mem;
 }
 #define REPAINT_S 5.0
 #define REPAINT_MAX 6
 static void pic_tick(int k, int i) {        // one picture: find its texture, paint it, keep it painted
     struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
     if (!p->done) return;
+    if (p->live_pixels) {
+        // The live writer owns the current pixels. A new allocation may be
+        // initialized by the normal static path; never repaint the old one.
+        uint64_t tex = tex_find(p);
+        if (!tex || !tex_check(tex, p, &mem) || (tex == p->owned && mem == p->mem)) return;
+        free(p->live_pixels); p->live_pixels = NULL; p->live_blocked = 0;
+        p->painted[0] = 0; p->owned = p->mem = 0; p->tex = tex;
+    }
     if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = tex_find(p); if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = 0; return; } }
     if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
         if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
@@ -1158,15 +1183,104 @@ static void pics_tick(double t) {          // every 0.5 s a pass over every pict
 static void pics_release(struct app *a) {  // the textures' own pixels back
     for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i];
         struct pic *o = pic_other(p->key, a);
-        if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // another app's picture takes the texture next
-        if (g_pid > 0 && p->orig && p->owned && p->mem) {
+        if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } }   // another app's picture takes the texture next
+        else if (g_pid > 0 && p->orig && p->owned && p->mem) {
             if (pic_restore_matches(p)) L("picture %d of %s: texture restored (rc %d)", i, a->slug, dw(p->mem, p->orig, p->size));
             else L("picture %d of %s: not restored (the texture isn't ours any more)", i, a->slug);
         }
-        free(p->data); free(p->got); free(p->orig); free(p->stage); }
+        free(p->data); free(p->got); free(p->orig); free(p->stage); free(p->live_frame); free(p->live_pixels); }
     a->npics = 0;
 }
 static void launch_note(const char *slug, int stopped);
+
+static int live_write_piece(const struct pic *p, size_t off, size_t size,
+                            const uint8_t *next, const uint8_t *expected) {
+    _Alignas(4096) uint8_t current[4096];
+    uint64_t mem = 0;
+    if (!tex_check(p->owned, p, &mem) || mem != p->mem ||
+        dr(mem + off, current, size) || memcmp(current, expected + off, size)) return -1;
+    return dw(mem + off, next + off, size);
+}
+
+// Live pictures retain a copy of the last complete frame. Verify the current
+// texture and each changed range, and undo completed writes on failure.
+static int live_write(const struct pic *p, const uint8_t *next) {
+    const uint8_t *expected = p->live_pixels;
+    if (tex_find(p) != p->owned || tex_taken(p->owned, p) ||
+        !fb_copy_range_ok(p->mem, (uintptr_t)next, p->size) ||
+        !fb_copy_range_ok(p->mem, (uintptr_t)expected, p->size)) return -1;
+    size_t off = 0;
+    for (; off < p->size; ) {
+        size_t n = fb_copy_piece(p->mem + off, (uintptr_t)(next + off), p->size - off);
+        if (memcmp(next + off, expected + off, n) && live_write_piece(p, off, n, next, expected)) break;
+        off += n;
+    }
+    if (off == p->size) return 0;
+    if (tex_find(p) != p->owned) return -1;
+    for (size_t pos = 0; pos < off; ) {
+        size_t n = fb_copy_piece(p->mem + pos, (uintptr_t)(next + pos), off - pos);
+        if (memcmp(next + pos, expected + pos, n)) live_write_piece(p, pos, n, expected, next);
+        pos += n;
+    }
+    return -1;
+}
+
+static void live_picture_tick(double now) {
+    for (int k = 0; k < PH_MAXAPPS; k++) {
+        struct app *a = &A[k];
+        if (!a->used || !a->live_picture) continue;
+        struct pic *p = &a->pic[0];
+        int visible = live_page_visible(a);
+        if (visible != a->live_visible) {
+            a->live_visible = visible;
+            reply(a, &a->addr, PH_ACK, a->slug, a->token);
+            if (!visible) {
+                p->live_due = 0;
+                p->live_pending = 0;
+                if (p->gen) p->ngot = p->size / PH_CHUNK; // drop a partial generation across page switches
+                if (p->live_pixels) {
+                    if (pic_restore_matches(p) && !live_write(p, p->data)) {
+                        free(p->live_pixels); p->live_pixels = NULL; p->live_blocked = 0;
+                    } else p->live_blocked = 1;
+                }
+            }
+        }
+        if (!visible || !p->live_pending || p->live_blocked || now < p->live_due) continue;
+        p->live_due = now + 1.0 / 72.0;
+        if (!p->live_pixels) {
+            if (!p->mem) pic_tick(k, 0);
+            if (!pic_restore_matches(p)) continue;
+            p->live_pixels = malloc(p->size);
+            if (!p->live_pixels) continue;
+            memcpy(p->live_pixels, p->data, p->size);
+        }
+        p->live_pending = 0;
+        if (live_write(p, p->live_frame)) {
+            p->live_blocked = 1;
+            L("app %s: stopped live picture updates because its texture changed", a->slug);
+        } else memcpy(p->live_pixels, p->live_frame, p->size);
+    }
+}
+
+static double live_now(void) {
+    struct timespec ts;
+    return clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? ts.tv_sec + ts.tv_nsec / 1e9 : phone_now();
+}
+
+static void live_pictures_reset(void) {
+    for (int k = 0; k < PH_MAXAPPS; k++) {
+        struct app *a = &A[k];
+        if (!a->used || !a->live_picture) continue;
+        struct pic *p = &a->pic[0];
+        a->live_visible = 0;
+        free(p->orig); free(p->live_pixels); p->orig = p->live_pixels = NULL;
+        p->tex = p->mem = p->owned = 0; p->painted[0] = 0;
+        p->gen = p->clash = p->live_pending = p->live_blocked = 0;
+        p->live_due = 0;
+        if (!p->done) { p->ngot = 0; memset(p->got, 0, p->size / PH_CHUNK); }
+    }
+}
+
 // the app on screen restarted (e.g. FruitBasket reinstalling itself): its old screen stays shown, so when it is back it
 // is the active app again (else page changes and Circle went nowhere and the phone was stuck on that page)
 static char g_was[24]; static double g_wast;
@@ -1208,7 +1322,6 @@ static void ids_note(const char *slug, uint32_t id) {
     char b[32 * 40]; int n = 0; for (int j = 0; j < g_nids; j++) n += snprintf(b + n, sizeof b - n, "%s\t%x\n", g_ids[j].slug, g_ids[j].id);
     fb_put(IDSF, b, (size_t)n);
 }
-static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static void vpage_force(void);
 // phoned/apps: the apps registered now, "<slug>\t<name>\t<version>" a line (FruitBasket's Installed lists those with no install
 // folder too: an app sent straight to the ELF loader). Rewritten when the list changes.
@@ -1226,7 +1339,7 @@ static void apps_write(void) {
 static struct app g_stage[PH_MAXAPPS];
 static void stage_free(struct app *s) {
     if (!s->used) return;
-    for (int i = 0; i < s->npics; i++) { free(s->pic[i].data); free(s->pic[i].got); free(s->pic[i].orig); free(s->pic[i].stage); }
+    for (int i = 0; i < s->npics; i++) { struct pic *p = &s->pic[i]; free(p->data); free(p->got); free(p->orig); free(p->stage); free(p->live_frame); free(p->live_pixels); }
     free(s->screen); free(s->own); free(s->got); memset(s, 0, sizeof *s);
 }
 static void pics_release(struct app *a);
@@ -1259,19 +1372,32 @@ static void app_drop(int k, const char *why) {
 }
 static void vpage_set(int n, const char *why);
 static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && !strncmp(A[k].slug, slug, 24)) return &A[k]; return NULL; }
+static int picture_generation_newer(uint8_t next, uint8_t previous) {
+    return next && (!previous || (next != previous && (next + 255u - previous) % 255u <= 127u));
+}
+static int live_bc7_valid(const uint8_t *pixels, size_t size) {
+    for (size_t i = 0; i < size; i += 16) if ((pixels[i] & 0x7f) != 0x40) return 0;
+    return 1;
+}
 static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // a piece of one of the app's pictures
     if (n >= (ssize_t)offsetof(struct ph_pic, data) && mp->idx < a->npics && ph_pic_chunk_valid(mp, (size_t)n, a->pic[mp->idx].size)) {
                 struct pic *p = &a->pic[mp->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+                int live_slot = mp->idx == 0 && a->live_picture;
+                if (live_slot && ((mp->gen && (!live_page_visible(a) || !p->done)) ||
+                    (!mp->gen && p->done) || (p->done && mp->gen != p->gen && !picture_generation_newer(mp->gen, p->gen)))) return;
                 if (mp->gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
                     p->gen = mp->gen; memset(p->got, 0, nch); p->ngot = 0;
-                    if (p->done && !p->stage) p->stage = malloc(p->size);
                 }
+                if (p->done && !p->stage && p->ngot < nch) p->stage = malloc(p->size);
                 uint8_t *dst = p->done ? p->stage : p->data;
                 if (dst && p->ngot < nch) {
                     memcpy(dst + mp->off, mp->data, mp->n);
                     if (!p->got[mp->off / PH_CHUNK]) { p->got[mp->off / PH_CHUNK] = 1; p->ngot++; }
-                    if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
-                    else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
+                    if (p->ngot != nch) return;
+                    if (live_slot && !live_bc7_valid(dst, p->size)) { if (!p->done) { memset(p->got, 0, nch); p->ngot = 0; } return; }
+                    if (!p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
+                    else if (live_slot) { uint8_t *prev = p->live_frame; p->live_frame = p->stage; p->stage = prev; p->live_pending = 1; }
+                    else { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
                 } }
 }
 // ---- code space for payloads (fbcode.h, PH_CODE): blocks of the free end of a game module's code ----
@@ -1532,6 +1658,12 @@ static void net_poll(double t) {
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
                 a->npics++;
             }
+            if ((m.r.flags & PH_REG_LIVE_PAGE) && a->single && m.r.live_page < PH_VPAGES && a->npics &&
+                a->pic[0].w == 256 && a->pic[0].h == 256 && a->pic[0].fmt == 0x62 &&
+                a->pic[0].size == 65536 && !pic_shared(a->pic[0].key)) {
+                a->live_picture = 1;
+                a->live_page = m.r.live_page;
+            }
             L("app %s (%s) registered: id %x, glyph %u, %u events, screen %u bytes, %d pictures", a->slug, a->name, a->id, a->glyph, a->nev, a->ssize, a->npics);
             reply(a, &from, PH_ACK, a->slug, a->token); continue;
         }
@@ -1600,6 +1732,7 @@ static void send_event(struct app *a, int ev) {
 // On the home grid a focus applies at once: holding it (it once filtered a stray re-post after Cross) opened the app
 // focused before when Cross came within the hold (seen: Jellyfin FM left, ps5-mvfg focused, Cross 350 ms later).
 static int g_held, g_onpage; static uint32_t g_hold4[4]; static double g_holdt, g_holdfor;
+#include "foreground_pad.h"
 static uint32_t g_lastgrid;   // the grid icon focused when the app was opened (a bounce re-posts it)
 static double ms(void) { double t = phone_now(); return (t - (long)t) * 1000; }   // log: the millisecond   // g_onpage: page n >= 1 on screen
 static void vpage_reset(void);
@@ -2101,14 +2234,23 @@ int main(void) {
       for (int i = 0; i < 50 && bind(g_sock, (struct sockaddr *)&a, sizeof a); i++) usleep(100000);   // an older host may still hold the port
     }
     int state = 0; uint32_t wseen = 0, eseen = 0, lastcalls = 0, hits[NFILES + 1] = {0}; double towner = 0, tseen = 0, tlog = 0, t0 = phone_now(), tlaunch = 0; int ready = 0;
+    double full_tick = 0;
     struct stat st;
     while (stat(PDIR "/stop", &st)) {
+        int fast = state == 2 && g_active >= 0 && live_page_visible(&A[g_active]);
         { int pend = 0; for (int i = 0; i < NV; i++) pend |= (g_iset[i] && !g_isent[i]) || (g_tset[i] && !g_tsent[i]);
           if (pend) usleep(1000);
-          else { struct pollfd pf = { g_sock, POLLIN, 0 }; poll(&pf, 1, state == 2 ? 20 : 5); } }   // an app's values wake it at once
+          else { struct pollfd pf = { g_sock, POLLIN, 0 }; poll(&pf, 1, fast ? 4 : state == 2 ? 20 : 5); } }   // an app's values wake it at once
         PROF_BEGIN();
         double t = phone_now();
-        net_poll(t); apps_timeout(t); apps_write(); PROF(0);
+        net_poll(t);
+        foreground_pad_tick();
+        live_picture_tick(live_now());
+        // Run the usual host work at its usual cadence. Between those passes,
+        // a visible live page only needs input and complete picture delivery.
+        if (fast && t >= full_tick && t - full_tick < 0.020) continue;
+        full_tick = t;
+        apps_timeout(t); apps_write(); PROF(0);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
         host_tick(t); pending_live(t); PROF(1);
         if (g_store_at && t >= g_store_at) { g_store_at = 0; store_ensure(); }
@@ -2126,6 +2268,7 @@ int main(void) {
             tseen = t; pid_t p = find_gta();
             if (p != g_pid) {
                 if (g_pid > 0) { L("game %d gone", (int)g_pid); if (g_twatch) g_twatch = time(NULL) + 10; }   // a crash's dump can come later
+                live_pictures_reset();
                 g_gpend = 0;   // a pending refresh belongs to the previous game process
                 g_pid = p; state = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
@@ -2189,6 +2332,8 @@ int main(void) {
         }
         PROF(8); focus_tick(t); fpage_tick(t); PROF(9);
         if (g_active >= 0) screen_switch(g_active);   // no-op while TAB[3] already holds the active app's page
+        foreground_pad_tick();
+        live_picture_tick(live_now());
         values_sync(); PROF(10); prof_report(t);
     }
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) { reply(&A[k], &A[k].addr, PH_RESET, A[k].slug, A[k].token); pics_release(&A[k]); }
