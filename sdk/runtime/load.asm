@@ -1,5 +1,7 @@
 BITS 64
-DEFAULT ABS
+DEFAULT REL                  ; [CTL+...] RIP-relative (ctl.inc); plain game addresses stay absolute
+%define THIS_ORG LOAD_BODY
+%include "ctl.inc"
 ; Load-time file swap for parse-meta-from-memory 0x209de30 (rdi ctx, rsi data, edx size, rcx name|0, r8 out).
 ; The game opens the buffer as a "memory:$%p,%d,%d" stream and never frees or keeps it.
 ; A table entry finds its file by a name the file holds (the needle: a string at BUF + needle, e.g. the screen's own
@@ -9,7 +11,7 @@ DEFAULT ABS
 ; program on it (runtime/edit.c) and answers 1 (made: swap) or 2 (failed: the game keeps its own file).
 SITE   equ 0x209de30
 NEWF   equ 0x46b700
-CTL    equ 0xE7C2000
+CTL    equ CTL+0x000
 READY  equ CTL+0x00         ; u32 1 = BUF filled
 CALLS  equ CTL+0x04
 BUF    equ CTL+0x08         ; u64

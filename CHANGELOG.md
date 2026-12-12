@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.3
+
+- **Fixed saves failing to load with FruitBasket running!** ([#8](https://github.com/hadobedo/FruitBasket/issues/8), thanks [tepaseointenso](https://github.com/tepaseointenso) for tracking it down)
+- This update needs the game closed once
+- FruityMusic and PedSwitcher need their next update to work with this FruitBasket. Until then they won't start, and you should get a PS5 notification about it
+
 ## 0.2.2
 
 - Installers now show a popup when they're done

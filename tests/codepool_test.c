@@ -9,7 +9,7 @@
 #include "proto.h"
 #define PDIR "tests/build"
 #define L(...) (printf(__VA_ARGS__), putchar('\n'))
-#define CTL 0xE7C2000ull
+#define CTL 0x8073e000ull   /* ctl.inc CTL_VA */
 #define HEAP 0x20000000ull
 static pid_t g_pid = 5; static uint64_t g_cr3 = 1;
 static uint8_t mem[0x805b0000 - 0x805ac000], ctl[0x1000], heap[0x10000], modhead[0x40], ro[0x100];   /* ro: 0xA5BDF80.. (a vtable) */

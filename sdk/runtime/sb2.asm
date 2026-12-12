@@ -1,5 +1,7 @@
 BITS 64
-DEFAULT ABS
+DEFAULT REL                  ; [CTL+...] RIP-relative (ctl.inc); plain game addresses stay absolute
+%define THIS_ORG SPRING2
+%include "ctl.inc"
 ; The always-on hook's springboard (spring.inc: SPRING2), the same shape as sb.asm's entries. FROZEN: host.c leaves the
 ; hook alone when the game has an entry with other bytes (a game restart installs this one).
 %include "spring.inc"

@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 #define SPRING 0x805ae000ull
-#define CTL    0xE7C2000ull
+#define CTL    0x8073e000ull   // ctl.inc CTL_VA
 #define SBIN   (CTL + 0xee0)
 #define SBEN   (CTL + 0xef0)
 #define CNT    (CTL + 0x100)   // bodies: 4 x u32 per-hook run counts (+0x10: body B's notify count)
@@ -68,9 +68,10 @@ int main(int argc, char **argv) {
     map(0x805ae000, 0x2000); map(CTL, 0x2000);
     for (int h = 0; h < 4; h++) map(H[h].site, 0x2000);
     // the other hooks' code: count and go to the tail (jmp rel32 to SPRING + 0x40 h + 0x18)
-    for (int h = 1; h < 4; h++) { uint8_t *c = (uint8_t *)(uintptr_t)H[h].body; uint32_t cnt = (uint32_t)(CNT + 4 * h);
-        uint8_t inc[8] = {0xf0, 0xff, 0x04, 0x25}; memcpy(inc + 4, &cnt, 4); memcpy(c, inc, 8);
-        int32_t r = (int32_t)(SPRING + 0x40 * h + 0x18 - (H[h].body + 13)); c[8] = 0xe9; memcpy(c + 9, &r, 4); }
+    // (lock inc dword [rip+rel32]: CTL is above 2 GB, reached RIP-relative like the caves do, ctl.inc)
+    for (int h = 1; h < 4; h++) { uint8_t *c = (uint8_t *)(uintptr_t)H[h].body; int32_t d = (int32_t)(CNT + 4 * h - (H[h].body + 7));
+        uint8_t inc[7] = {0xf0, 0xff, 0x05}; memcpy(inc + 3, &d, 4); memcpy(c, inc, 7);
+        int32_t r = (int32_t)(SPRING + 0x40 * h + 0x18 - (H[h].body + 12)); c[7] = 0xe9; memcpy(c + 8, &r, 4); }
     memcpy((void *)(uintptr_t)H[0].body, ba, an);
     // install as phoned does: code, springboards, sites, then on
     memcpy((void *)(uintptr_t)SPRING, sb, sn);

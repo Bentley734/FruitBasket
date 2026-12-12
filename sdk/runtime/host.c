@@ -11,7 +11,8 @@
 //  * walker hook 0x25ca33c (WK cave): learns the hint-widget class (our models' class) and the home screen's app list.
 //  * notify hook 0x71604f0 (NT cave, script thread): allocates + registers the two models PhoneApp / PhoneAppUI,
 //    writes ints and RawTexts the game's way; calls the G cave, which appends the apps to the home grid's list.
-// Control block CTL (free bss) is shared with the caves: see docs/internals.md.
+// Control block CTL (ctl.inc: the free end of libSceNpCppWebApi.prx's data page) is shared with the caves and apps
+// (phoned/ctl): see docs/internals.md.
 // Triggers in /data/fruitbasket/phoned: stop (remove the hooks + exit), killgame (end the game: test restarts).
 // The FruitBasket app (the store) is built into phoned: at start phoned installs it when it is missing, older than
 // the built-in copy, or damaged (its app.elf doesn't match the SHA-256 in its app.json or of the built-in copy).
@@ -89,7 +90,7 @@ static const uint8_t NORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56}
 static const uint8_t PORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56};
 
 // ---- control block (see docs/internals.md) ----
-#define CTL   0xE7C2000ull
+#define CTL   CTL_VA        // caves.h, from ctl.inc: 0x8073e000 (0.2.2 and older: 0xE7C2000, the game's own table - issue #8)
 #define CTL_N 0x1080
 #define READY (CTL + 0x00)
 #define CALLS (CTL + 0x04)
@@ -411,6 +412,38 @@ static int game_build_ok(void) {   // 1 ok, 0 another build, -1 code not readabl
     if (!v[0]) { static int said; if (!said++) L("game version not readable (%s): going by the site code only", PARAM); }
     return 1;
 }
+// The control block's page (ctl.inc): the module's own data page, past its data, so the game can write it like that data.
+// Checked before phoned first writes there: the whole block readable (mapped), the page writable for the game in its
+// VM map (when the kernel lists it: a layout we can't read only skips this check), and zero or our own (APPID). Not
+// mapped or not writable yet: asked again (a game that is starting); not zero and not ours: off for the session.
+static int ctl_vm_writable(uint64_t a, size_t n) {   // 1 yes, 0 no, -1 can't tell (no VM map, one we can't read, or not in it)
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, (int)g_pid}; size_t len = 0;
+    if (sysctl(mib, 4, NULL, &len, NULL, 0) || !len) return -1;
+    len += len / 4; char *b = malloc(len); if (!b) return -1;
+    if (sysctl(mib, 4, b, &len, NULL, 0)) { free(b); return -1; }
+    int r = -1, code = 0;   // (code: the map also holds a hook site as executable - else its layout isn't the one we know)
+    // (records are packed at kve_structsize - 0x90 on the PS5, the path cut short - far less than the struct: read
+    // only the fields up to kve_protection)
+    for (size_t o = 0; o + offsetof(struct kinfo_vmentry, kve_protection) + sizeof(int) <= len; ) {
+        const struct kinfo_vmentry *e = (const void *)(b + o);
+        if (e->kve_structsize < (int)(offsetof(struct kinfo_vmentry, kve_protection) + sizeof(int)) || o + (size_t)e->kve_structsize > len) break;
+        if (e->kve_start <= SITE && SITE < e->kve_end && (e->kve_protection & KVME_PROT_EXEC)) code = 1;
+        if (e->kve_start <= a && a + n <= e->kve_end) r = (e->kve_protection & KVME_PROT_WRITE) ? 1 : 0;
+        o += (size_t)e->kve_structsize;
+    }
+    free(b); return code ? r : -1;
+}
+static int ctl_place(void) {   // 0 ok, -1 not yet (asked again), -2 not for this session
+    // (a starting game maps the module's data before it's writable: seen at 1 s, writable later - so "not yet")
+    static uint8_t b[CTL_N]; static pid_t said;
+    if (dr(CTL, b, CTL_N)) { if (said != g_pid) { said = g_pid; L("control block %#llx: not mapped yet - waiting", (unsigned long long)CTL); } return -1; }
+    int w = ctl_vm_writable(CTL, CTL_N);
+    if (!w) { if (said != g_pid) { said = g_pid; L("control block %#llx: not writable for the game yet - waiting", (unsigned long long)CTL); } return -1; }
+    if (w < 0) { static int said; if (!said++) L("control block: VM map not readable, going by the module's layout"); }
+    uint32_t app; memcpy(&app, b + (APPID - CTL), 4);
+    if (!allz(b, CTL_N) && app != HOST_ID) { L("control block %#llx: not zero and not ours (another payload's?) - off for this session", (unsigned long long)CTL); return -2; }
+    return 0;
+}
 static int ctl_reset(uint32_t session) {   // zeroed but for the springboard cells and our registered models (root names can't be registered twice per session)
     static uint8_t z[CTL_N], keep[0x100], keep2[0x50]; int kept = 0;
     if (!dr(CTL + 0xf80, keep, sizeof keep) && *(uint32_t *)keep == 9 && *(uint64_t *)(keep + 0x58) && rdw(APPID) == HOST_ID) kept = 1;
@@ -512,6 +545,7 @@ static int install(void) {   // into one game session; 0 = hooks in (or adopted)
     if (!area_free(GCAVE, g_gn, g_gc, (const char *const[]){ "\x48\x83\xec\x08", 0 })) { L("grid code area not free: off"); return -2; }
     { uint8_t pre[0x40]; if (prw(CAVE - 0x40, pre, sizeof pre, 0) || !allz(pre, sizeof pre)) { L("load code area not free: off"); return -2; } }
     static const uint8_t z[0x20];
+    { int p = ctl_place(); if (p) return p; }
     if (ctl_reset(session_new()) || dw(SBIN, z, sizeof z)) return -1;          // every hook off, no thread counted
     for (int h = 0; h < NCORE; h++) if (hook_write(h)) { L("%s code write failed", HK[h].name); return -1; }
     if (prw(SPRING, g_sb, SB_N, 1) || prw(SPRING, cur, SB_N, 0) || memcmp(cur, g_sb, SB_N)) { L("springboard write failed"); return -1; }
@@ -1682,7 +1716,7 @@ static void on_event(uint32_t e4[4]) {
 #define LOADER_PORT 9021
 #define LAUNCH_TRIES 3
 #define LAUNCH_GAP 20.0       // seconds between launches of one app (it registers within ~1 s of starting)
-static struct launch { char slug[24]; int tries, stopped, want, parked, upd; double last, wantt, updt; pid_t game; long long cm, cs; int cres; char was[65], now[65]; } g_ln[32];   // upd: payload_update's state; cm/cs/cres: the app.elf last checked (mtime, size) and the answer   // parked: a boot payload waiting for the game to close   // want: switched on (<dir>/start)
+static struct launch { char slug[24]; int tries, stopped, want, parked, upd, oldctl; double last, wantt, updt; pid_t game; long long cm, cs; int cres; char was[65], now[65]; } g_ln[32];   // upd: payload_update's state; cm/cs/cres: the app.elf last checked (mtime, size) and the answer   // parked: a boot payload waiting for the game to close   // want: switched on (<dir>/start)
 static struct launch *launch_get(const char *slug) {
     for (int i = 0; i < 32; i++) if (g_ln[i].slug[0] && !strncmp(g_ln[i].slug, slug, 24)) return &g_ln[i];
     for (int i = 0; i < 32; i++) if (!g_ln[i].slug[0]) { strncpy(g_ln[i].slug, slug, 23); return &g_ln[i]; }
@@ -1866,6 +1900,36 @@ static int payload_once(const char *slug, const char *elf, struct launch *l) {
     if (!r) { char t[32]; int n = snprintf(t, sizeof t, "%ld\n", now); fb_put(p, t, (size_t)n); payload_started(slug, elf); }
     return 1;
 }
+// FruityMusic's radio and PedSwitcher write phoned's native-call block themselves. Before these versions they wrote it
+// at its old fixed place (0xE7C2000), which is the game's own table (issue #8): an older one isn't started, and a copy
+// still running is asked to end (the radio payload through its stop file, the app through its owner token, client.c).
+// Their newer builds find the block through phoned/ctl (fbutil.h fb_ctl).
+static const struct { const char *slug, *min, *name; } CTL_MIN[] = {
+    {"fruityfish_radio", "0.2.3", "FruityMusic"}, {"pedswap", "0.1.2", "PedSwitcher"} };
+static int ctl_too_old(const char *slug, struct launch *l) {   // 1: not started (and retired if it runs)
+    const char *min = NULL, *name = NULL;
+    for (size_t i = 0; i < sizeof CTL_MIN / sizeof CTL_MIN[0]; i++) if (!strcmp(slug, CTL_MIN[i].slug)) { min = CTL_MIN[i].min; name = CTL_MIN[i].name; }
+    if (!min) return 0;
+    char p[256], ver[24] = "", run[256] = ""; snprintf(p, sizeof p, FB_APPS "/%s/app.json", slug);
+    char *j = fb_slurp(p, 8192, NULL); fb_json_str(j, "version", ver, sizeof ver); fb_json_str(j, "running", run, sizeof run); free(j);
+    if (ver[0] && fb_vercmp(ver, min) >= 0) {
+        if (l->oldctl == 2) { snprintf(p, sizeof p, FB_APPS "/%s/stop", slug); unlink(p); }   // (our stop file: not for the new build)
+        l->oldctl = 0; return 0;
+    }
+    if (!l->oldctl) {
+        L("app %s %s: writes the native-call block at its old place (the game's own memory): not started until it's %s or newer", slug, ver[0] ? ver : "?", min);
+        char msg[128]; snprintf(msg, sizeof msg, "%s needs an update for this FruitBasket: update it in FruitBasket's Installed", name); notify(msg);
+        l->oldctl = 1;
+    }
+    if (run[0]) {   // a payload: its "stop": "clean" file while it still runs
+        snprintf(p, sizeof p, FB_APPS "/%s/stop", slug);
+        if (fb_running(run)) { struct stat st; if (stat(p, &st)) { FILE *f = fopen(p, "w"); if (f) fclose(f); L("app %s: asked the running old copy to stop", slug); } l->oldctl = 2; }
+        else if (l->oldctl == 2) { unlink(p); l->oldctl = 1; }
+    } else if (app_find(slug)) {   // an app: a new owner token ends the running copy (client.c checks it every second)
+        snprintf(p, sizeof p, FB_APPS "/%s/owner", slug); fb_put(p, "ctl-too-old", 11);
+    }
+    return 1;
+}
 static void apps_launch(double t) {
     DIR *d = opendir(FB_APPS); if (!d) return;
     struct dirent *e; struct stat st; char p[256];
@@ -1879,6 +1943,7 @@ static void apps_launch(double t) {
         if (time(NULL) - st.st_mtime < 10 && strcmp(e->d_name, "fruitbasket")) continue;   // just installed: its installer starts it
         struct launch *l = launch_get(e->d_name); struct app *a = app_find(e->d_name);
         if (!l) continue;
+        if (ctl_too_old(e->d_name, l)) continue;
         if (payload_once(e->d_name, p, l)) continue;   // a payload (no phone app): once a boot
         if (a) { l->stopped = 0; if (t - l->last > 60) l->tries = 0; continue; }   // running (for a while: tries again)
         if (l->stopped || l->tries >= LAUNCH_TRIES || t - l->last < LAUNCH_GAP) continue;
@@ -2022,6 +2087,7 @@ int main(void) {
     if (handoff("start")) { if (g_f) fclose(g_f); return 0; }   // a newer phoned is installed: it runs instead
     fb_put(PDIR "/version", PHONED_VERSION " hot apps nc code data live\n", strlen(PHONED_VERSION " hot apps nc code data live\n"));   // (FruitBasket shows it: Installed; "hot": a newer phoned with these springboards takes over while the game runs; "apps": app updates show at once (PH_REG_TAGGED), FruitBasket's own once you leave it; "nc": native calls with the phone closed (NCREQ 4, pp.asm))
     unlink(PDIR "/stale");
+    { char c[64]; int n = snprintf(c, sizeof c, "ctl %#llx %08x\n", (unsigned long long)CTL, CTL_LAYOUT); fb_put(FB_CTL_FILE, c, (size_t)n); }   // (apps: fbutil.h fb_ctl)
     ids_load();
     { struct stat hs; if (!stat(HOSTPKG "/app.elf", &hs) && time(NULL) - hs.st_mtime < 30) { g_store_at = phone_now() + STORE_WAIT; L("just installed: checking the FruitBasket app in %.0f s", STORE_WAIT); } else store_ensure(); }
     guard_load();

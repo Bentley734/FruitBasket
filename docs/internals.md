@@ -178,6 +178,11 @@ An app runs a game function on the script thread through the NC block: it writes
 count and slots (NCARGC, NCARGS), then sets NCREQ. A cave claims it (NCREQ 2), calls `NCFN(ctx)`, puts the result in
 NCRET, and sets NCREQ 3. One call at a time: an app waits for 3 (or 0) before its next request.
 
+The block's address is in `/data/fruitbasket/phoned/ctl` (`ctl <address> <layout>`, written when phoned starts): read
+it with `fb_ctl()` (`fbcode.h`) and add the `FB_NC_*` offsets (`proto.h`). Never hard-code it: 0.2.2 and older had the
+control block at `0xE7C2000`, and FruityMusic's radio and PedSwitcher wrote it there. phoned 0.2.3 doesn't start their
+older builds (`CTL_MIN` in `host.c`), and asks a running one to stop.
+
 | NCREQ | served by | where it runs |
 | --- | --- | --- |
 | 1 | the NT cave | the phone's script, only while the phone is out |
@@ -199,7 +204,21 @@ SBEN2 at 0 until the hook is settled.
 
 ## CTL map
 
-The control block is at `0xE7C2000` (free bss), shared by the host and the caves.
+The control block is at `0x8073e000`, 0x1080 bytes (`ctl.inc`), shared by the host, the caves and apps (`phoned/ctl`).
+It's the free end of libSceNpCppWebApi.prx's data page: the module whose code end holds our code space (mapped at
+`0x801a0000`). Its writable segment is `+0x59c000`–`+0x59d860` and its 16 KB page ends at `+0x5a0000`, so
+`0x8073d860`–`0x80740000` is mapped and writable for the game (the same page as the module's own data) and outside
+anything the module has. phoned checks it before its first write: readable, writable in the game's VM map, zero or ours.
+
+It's above 2 GB, so the caves reach it RIP-relative: `ctl.inc` writes `CTL` from the file's start (`$$`) and the caves
+use `DEFAULT REL`. An index register or an immediate can't be RIP-relative: nasm then quietly encodes a sign-extended
+32-bit address. Load the address first (`lea rax, [GTAB]`, then `[rax+r9]`). `mkcaves.py` fails the build if a cave
+holds a control-block address as an absolute.
+
+Before 0.2.3 it was at `0xE7C2000` in the eboot's bss (issue #8). That looked free (zero, and nothing points into it),
+but it's the middle of the game's table of 4-float values at `0xE3BF370`–`0xE3CF370` in the eboot file (+ `0x400000`
+loaded: `0xE7BF370`–`0xE7CF370`). The game appends to it as it meets new values (`0x394d626` in the file, 0x1000
+entries of 16 bytes): our block was entries 713–776, which loading a save reaches. Zero at game start is no proof.
 
 | offset | what |
 | --- | --- |

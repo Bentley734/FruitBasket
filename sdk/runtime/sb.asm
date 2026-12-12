@@ -1,5 +1,7 @@
 BITS 64
-DEFAULT ABS
+DEFAULT REL                  ; [CTL+...] RIP-relative (ctl.inc); plain game addresses stay absolute
+%define THIS_ORG SPRING
+%include "ctl.inc"
 ; Hook springboards: see spring.inc. Entry i: count in, run the hook's code if enabled (it comes back to the tail), count
 ; out, the site's displaced instructions, back to the game. Flags are dead at every site (prologues; WK: the cave always
 ; clobbered them). FROZEN: host.c refuses to adopt an entry with other bytes (a game restart installs a new one).

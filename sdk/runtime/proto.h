@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define FB_VERSION  "0.2.2"
+#define FB_VERSION  "0.2.3"
 #ifndef FB_ROOT
 #define FB_ROOT     "/data/fruitbasket"
 #endif
@@ -36,6 +36,23 @@
 #define PH_MAXPAGES 8          // screens per app (pages: tabs, About); the screen file is their concatenation
 #define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
 #define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
+
+// The control block phoned shares with its game hooks (ctl.inc) holds the native-call (NC) block, which payloads write
+// themselves. Its address is in FB_CTL_FILE ("ctl <hex address> <hex layout>\n", written at phoned start): read it with
+// fb_ctl() (fbcode.h) - never a fixed address. FruitBasket 0.2.2 and older had it at 0xE7C2000, which is the game's own
+// memory (issue #8); such a phoned writes no FB_CTL_FILE, so fb_ctl() is 0 there: make no native calls then.
+#define FB_CTL_FILE  FB_ROOT "/phoned/ctl"
+#define FB_NC_ARGS   0x650     // 16 x u64 arguments
+#define FB_NC_REQ    0xe40     // u32: 1 = call on the script thread (phone open), 4 = call with the phone closed too
+                               // (on the script NC_SID names, 0 any); phoned: 2 busy, 3 done (results in NC_RET)
+#define FB_NC_ARGC   0xe44     // u32
+#define FB_NC_FN     0xe48     // u64 the native's handler (or your code: rdi = its context {args, ret, u32 argc})
+#define FB_NC_RET    0xe50     // 3 x u64
+#define FB_NC_SID    0xe68     // u32 NCREQ 4 only on this script id (0: any)
+#define FB_NC_WHO    0xe6c     // u32 the script id the last NCREQ 4 call ran on
+#define FB_NC_VIA    0xe70     // u32 2 = the always-on hook ran the last call (clear it before NCREQ)
+#define FB_NC_BEAT   0xe74     // u32 +1 per pass through the always-on hook
+#define FB_NC_SEEN   0xe78     // 8 x u32 recent script ids (slot id & 7)
 
 enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW, PH_RODATAW,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET, PH_CODEACK };                         // host -> app
