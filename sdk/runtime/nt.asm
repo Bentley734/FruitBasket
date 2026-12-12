@@ -160,6 +160,8 @@ ORG NT_BODY
     lock cmpxchg dword [AREQ], ecx
     jnz .aout
     mov rsi, [ATYPE]
+    test rsi, rsi                 ; no class (phoned dropped it: the game reloaded the phone): fail, don't fault
+    jz .afail
     lea rdi, [TCOPY]
     mov ecx, 0x80
     rep movsb
@@ -171,6 +173,8 @@ ORG NT_BODY
     mov ecx, 2
     lock cmpxchg dword [AREQ], ecx
     jnz .aout
+    cmp qword [ATYPE], 0          ; no class (phoned dropped it: the game reloaded the phone): fail, don't fault
+    je .afail
     sub rsp, 0x10                 ; the game's own sequence (0x138f96b): resolve finalizer + owner
     mov rdi, [ATYPE]              ; from the type's flags at +0x6c via 0x139ff70(type, &fin, &prog)
     mov rsi, rsp
@@ -528,6 +532,7 @@ vsvc:                            ; apply the slots whose value changed (or all, 
     jnz .vout
     push r13
     push r14
+    lea r14, [VAPP]              ; r14 = VAPP all along (cur and notice keep it)
     sub rsp, 0x40                ; the copy: mask, gen, 14 values (rsp stays 16-aligned)
     mov r13d, [VS2]
     lea rsi, [VDATA]
@@ -542,25 +547,22 @@ vsvc:                            ; apply the slots whose value changed (or all, 
     cmp eax, [VGENA]
     je .vgo
     xor ebx, ebx                 ; a new gen: every slot differs from what it last got
-    lea rdx, [VAPP]
 .vg:
     mov eax, [rsp+8+rbx*4]
     not eax
-    mov [rdx+rbx*4], eax
+    mov [r14+rbx*4], eax
     inc ebx
     cmp ebx, 14
     jb .vg
     mov eax, [rsp+4]
     mov [VGENA], eax
 .vgo:
-    xor r14d, r14d               ; 1: a slot didn't go in
-    xor ebx, ebx
+    xor ebx, ebx                 ; (mask bit 31, never a slot: set when a slot didn't go in)
 .vl:
     bt dword [rsp], ebx
     jnc .vn
     mov eax, [rsp+8+rbx*4]
-    lea rdx, [VAPP]
-    cmp eax, [rdx+rbx*4]
+    cmp eax, [r14+rbx*4]
     je .vn
     mov ecx, ebx                 ; slot i: model i / 2, field 0x08 (even) or 0x18 (odd)
     shr ecx, 1
@@ -575,23 +577,22 @@ vsvc:                            ; apply the slots whose value changed (or all, 
     lea rax, [r12+rdx]
     call notice
     mov eax, [rsp+8+rbx*4]
-    lea rdx, [VAPP]
-    mov [rdx+rbx*4], eax
+    mov [r14+rbx*4], eax
     jmp .vn
 .vmiss:
-    mov r14d, 1
+    bts dword [rsp], 31
 .vn:
     inc ebx
     cmp ebx, 14
     jb .vl
-    test r14d, r14d
-    jnz .vfree
+    bt dword [rsp], 31
+    jc .vfree
     mov [VDONE], r13d
 .vfree:
     add rsp, 0x40
     pop r14
     pop r13
-    mov dword [VLOCK], 0
+    and dword [VLOCK], 0
 .vout:
     call restore
     ret

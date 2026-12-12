@@ -2,10 +2,11 @@
 
 ## 0.2.3
 
-- **Fixed saves failing to load with FruitBasket running!** ([#8](https://github.com/hadobedo/FruitBasket/issues/8), thanks [tepaseointenso](https://github.com/tepaseointenso) for tracking it down)
+- **Fixed saves failing to load with FruitBasket running.** Loading a save after opening the phone, or loading twice in a row, no longer closes the game ([#8](https://github.com/hadobedo/FruitBasket/issues/8), thanks [tepaseointenso](https://github.com/tepaseointenso) for tracking it down)
+- Fixed FruitBasket apps missing from the phone for some characters or at some points in the story, and after loading a save
 - Fixed phone apps sometimes only updating their screen every few seconds. Things that move in apps should now be smooth
 - This update needs the game closed once
-- FruityMusic and PedSwitcher need their next update to work with this FruitBasket. Until then they won't start, and you should get a PS5 notification about it
+- Update FruityMusic and PedSwitcher too. Older versions won't start with this FruitBasket, and you should get a notification about it
 
 ## 0.2.2
 

@@ -3,7 +3,7 @@ DEFAULT REL                  ; [CTL+...] RIP-relative (ctl.inc); plain game addr
 %define THIS_ORG G_BODY
 %include "ctl.inc"
 ; App-grid entries: called from the notify cave (nt.asm) on the script thread while GREQ = 1. When
-; UiHomeScreenApp._homeScreenDynamicAppList is exactly the game's 14 apps (it is rebuilt on every phone open), or it
+; UiHomeScreenApp._homeScreenDynamicAppList is fresh from the game (it is rebuilt on every phone open), or it
 ; already has ours and the host changed them (GGEN != GDONE: an install / uninstall while the phone is open), sets
 ; our GN boxes (GTAB: handle entries of {item, box} per app). The list's data array has room for 16; when that is not
 ; enough, a bigger one is made with the game's own array allocator (0x139aa30: new array(element type, length)), the
@@ -24,36 +24,49 @@ GROWN equ CTL+0x3c4          ; u32 arrays grown (diagnostic)
 GGEN  equ CTL+0x3c8          ; u32 the host's GTAB / GN generation
 GDONE equ CTL+0x3cc          ; u32 the generation the list has
 NEWARR equ 0x139aa30
-GAME_APPS equ 14
+GIN   equ CTL+0x768          ; u32 1 while gappend runs: its notice can bring the script back into it (no nesting)
+GGAME equ CTL+0x764          ; u32 the game's own apps at the start of the list (before the first of ours)
 NEW_LEN   equ 32
 %include "ntsyms.inc"
 %include "spring.inc"
 ORG G_BODY
+; The game's own apps change through the story (and differ per character): they are the list's entries before the
+; first of ours. Ours are told by their item's id: 0x1000..0x1fff, given by the host (the game's ids are name hashes).
 gappend:
     sub rsp, 8
     call save
     push r13
     push r14                     ; (2 pushes: rsp stays 16-aligned for calls)
+    cmp dword [GIN], 0
+    jne .gnest                   ; called again from our own notice: the outer run is finishing
+    mov dword [GIN], 1
     mov dword [GDIAG], 1
     mov r13d, [GN]
     cmp r13d, 8
     ja .gx
-    call gcheck                  ; rdx = list, rsi = data (the game's 14, maybe ours after them)
+    call gcheck                  ; rdx = list, rsi = data
     jne .gx
+    call gscan                   ; r10d = where ours start (the count: none of ours)
+    test r10d, r10d
+    jz .gx                       ; (no game apps first: not a list we know)
+    mov [GGAME], r10d
+    cmp r10d, [rdx+0x10]
+    je .apply                    ; a fresh list: all of it is the game's
     mov eax, [GGEN]
-    cmp dword [rdx+0x10], GAME_APPS
-    je .fresh                    ; a fresh list: always
     cmp eax, [GDONE]
     je .gx                       ; ours already, unchanged
-    call oursonly                ; more than 14: only when everything after the game's 14 is ours (another character's
-    jne .gx                      ; phone can list other apps there: never overwrite one of the game's own)
-    mov eax, [GGEN]              ; (oursonly used eax)
-.fresh:
+    call oursonly                ; everything after the game's must be ours (never overwrite one of the game's own)
+    jne .gx
+.apply:
+    mov eax, [GGEN]
     mov [GDONE], eax
     test r13d, r13d
-    jz .count                    ; none (left): the game's 14 again
+    jz .count                    ; none (left): the game's own again
     mov dword [GDIAG], 2
-    lea eax, [r13+GAME_APPS]
+    mov eax, [GGAME]
+    add eax, r13d
+    cmp eax, NEW_LEN
+    ja .gx                       ; no room even in a grown array
     cmp [rsi+8], eax             ; array length
     jae .room
     mov rdi, [rsi+0x20]          ; element type
@@ -72,12 +85,14 @@ gappend:
     jne .gx
     xor r8d, r8d
 .copy:
+    cmp r8d, [GGAME]
+    jae .copied
     mov rax, [rsi+0x28+r8*8]
     lea rdi, [r14+0x28+r8*8]
     call bstore
     inc r8d
-    cmp r8d, GAME_APPS
-    jb .copy
+    jmp .copy
+.copied:
     lea rdi, [rdx+8]
     mov rax, r14
     call bstore                  ; list -> new data
@@ -103,14 +118,22 @@ gappend:
     lea rdi, [r12+8]
     mov rax, rbx
     call bstore                  ; box -> item
-    lea rdi, [rsi+0x28+GAME_APPS*8+r8*8]
+    mov edi, [GGAME]
+    add edi, r8d
+    lea rdi, [rsi+0x28+rdi*8]
     mov rax, r12
-    call bstore                  ; list slot 14 + k -> box
+    call bstore                  ; list slot GGAME + k -> box
     inc r8d
     cmp r8d, r13d
     jb .app
 .count:
-    lea eax, [r13+GAME_APPS]
+    mov eax, [GGAME]
+    add eax, r13d
+    test r13d, r13d
+    jnz .setc
+    cmp [rdx+0x10], eax
+    je .gx                       ; none of ours and none to take out: no change, no notice (a notice would bring us back)
+.setc:
     mov [rdx+0x10], eax          ; count
     lock inc dword [GCNT]
     mov dword [GDIAG], 4
@@ -119,13 +142,15 @@ gappend:
     lea rax, [rbx+rcx]
     call notice                  ; the list field changed
 .gx:
+    mov dword [GIN], 0
+.gnest:
     pop r14
     pop r13
     call restore
     add rsp, 8
     ret
 
-gcheck:                          ; -> rdx = list, rsi = data (ZF = 1) when the list is the game's fresh 14; uses rax, rcx, rbx
+gcheck:                          ; -> rdx = list, rsi = data (ZF = 1) when the list is the home screen's; uses rax, rcx, rbx
     mov rbx, [GOBJ]
     mov rax, rbx
     shr rax, 32
@@ -143,9 +168,10 @@ gcheck:                          ; -> rdx = list, rsi = data (ZF = 1) when the l
     mov rax, [GLTY]
     cmp [rdx], rax
     jne .bad
-    cmp dword [rdx+0x10], GAME_APPS
-    jb .bad
-    cmp dword [rdx+0x10], GAME_APPS+8
+    mov eax, [rdx+0x10]
+    test eax, eax
+    jz .bad                      ; (empty: being built)
+    cmp eax, NEW_LEN
     ja .bad
     mov rsi, [rdx+8]             ; data {array class, u32 length, ..., element type at +0x20, elements from +0x28}
     mov rax, rsi
@@ -155,56 +181,60 @@ gcheck:                          ; -> rdx = list, rsi = data (ZF = 1) when the l
     mov rax, [GBTY]
     cmp [rsi+0x20], rax
     jne .bad
-    cmp dword [rsi+8], GAME_APPS
+    mov eax, [rdx+0x10]
+    cmp [rsi+8], eax
     jb .bad
-    mov rax, [rsi+0x28+(GAME_APPS-1)*8]   ; last box -> item -> id must be the expected last app
-    mov rcx, rax
-    shr rcx, 32
-    cmp rcx, 0xf0
-    jne .bad
-    mov rax, [rax+8]
-    mov rcx, rax
-    shr rcx, 32
-    cmp rcx, 0xf0
-    jne .bad
-    mov ecx, [GLAST]
-    cmp [rax+8], ecx
+    cmp eax, eax
     ret
 .bad:
     or eax, 1
     ret
-oursonly:                        ; ZF = 1 when every list slot from 14 to the count holds one of our boxes (GTAB)
-    mov r10d, GAME_APPS          ; rdx = list, rsi = data; uses rax, rcx, r8, r9, r10, r11, r12
+oursonly:                        ; ZF = 1 when every list slot from GGAME to the count is one of ours
+    mov r10d, [GGAME]            ; rdx = list, rsi = data; uses rax, rcx, r10
 .onext:
     cmp r10d, [rdx+0x10]
     jae .oyes
-    cmp r10d, [rsi+8]
-    jae .ono                     ; (past the array: not a list we know)
-    mov r11, [rsi+0x28+r10*8]
-    xor r8d, r8d
-.ok:
-    mov r9, r8
-    shl r9, 4
-    lea rax, [GTAB]
-    add r9, rax                  ; r9 -> GTAB[r8]
-    mov rax, [r9+8]
-    mov rcx, [GBTY]
-    call hobj
-    jne .ok2
-    cmp r12, r11
-    je .ofound
-.ok2:
-    inc r8d
-    cmp r8d, 8
-    jb .ok
+    mov rax, [rsi+0x28+r10*8]
+    call ourbox
+    jne .ono
+    inc r10d
+    jmp .onext
 .ono:
     or eax, 1
     ret
-.ofound:
-    inc r10d
-    jmp .onext
 .oyes:
     xor eax, eax
+    ret
+gscan:                           ; -> r10d = index of the first of our entries (the count when none); uses rax, rcx, r10
+    xor r10d, r10d
+.snext:
+    cmp r10d, [rdx+0x10]
+    jae .sdone
+    mov rax, [rsi+0x28+r10*8]
+    call ourbox
+    je .sdone
+    inc r10d
+    jmp .snext
+.sdone:
+    ret
+ourbox:                          ; rax = box -> ZF = 1 when its item is one of ours (id 0x1000..0x1fff); uses rax, rcx
+    mov rcx, rax
+    shr rcx, 32
+    cmp rcx, 0xf0
+    jne .bno
+    mov rax, [rax+8]
+    mov rcx, rax
+    shr rcx, 32
+    cmp rcx, 0xf0
+    jne .bno
+    mov eax, [rax+8]
+    sub eax, 0x1000
+    cmp eax, 0x1000
+    jae .bno
+    cmp eax, eax
+    ret
+.bno:
+    or ecx, 1
     ret
 hobj:                            ; rax = handle entry, rcx = type -> r12 = live object of that type (ZF = 1)
     test rax, rax

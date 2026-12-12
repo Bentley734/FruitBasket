@@ -889,19 +889,36 @@ static void grid_seen(uint64_t o, uint64_t off) {
     g_gobj = o; g_goff = off; L("grid: app list on %lx +%lx", (unsigned long)o, (unsigned long)off);
     uint64_t go[3] = {o, off + 8, rq(o)}; dw(GOBJ, go, sizeof go);
 }
+#define GAME_MAX 32           // the game's own apps change through the story: g.asm counts them in each list (GGAME, CTL+0x764)
 static void grid_learn(double t) {
-    static double tg; static uint64_t lastl; if (!g_gobj || g_gity || t - tg < 1) return; tg = t;
-    uint64_t l = rq(g_gobj + g_goff + 8); if (l == lastl || !heap(l)) return; lastl = l;
+    static double tg; static uint64_t said; static uint32_t saidn, saidwhy;
+    if (!g_gobj || g_gity || t - tg < 1) return; tg = t;
+    uint64_t l = rq(g_gobj + g_goff + 8); if (!heap(l)) return;   // look again every second until it reads right: a list the game is still filling fails the checks below
     uint64_t lo[3]; if (dr(l, lo, sizeof lo)) return;
-    uint64_t d = lo[1]; if (!heap(d) || (uint32_t)lo[2] != 14) return;
-    uint64_t dq[5 + 14]; if (dr(d, dq, sizeof dq)) return;
-    if (dq[4] >> 40 != 0x8) return;
-    uint64_t b13 = dq[5 + 13], it13 = heap(b13) ? rq(b13 + 8) : 0, b0 = dq[5], it0 = heap(b0) ? rq(b0 + 8) : 0;
-    if (!heap(it13) || !heap(it0) || rq(it0) >> 40 != 0x8) return;
-    uint64_t ty[2] = {rq(it0), dq[4]}; uint32_t last = rdw(it13 + 8);
+    uint32_t n = (uint32_t)lo[2], why = 0; uint64_t d = lo[1], dq[5 + GAME_MAX] = {0};
+    #define GFAIL(w) do { why = (w); goto fail; } while (0)
+    if (!heap(d)) GFAIL(1);
+    if (n < 4 || n > GAME_MAX) GFAIL(2);
+    if (dr(d, dq, (5 + n) * 8)) GFAIL(3);
+    if ((uint32_t)dq[1] < n) GFAIL(4);
+    if (dq[4] >> 40 != 0x8) GFAIL(5);
+    uint64_t b0 = dq[5], it0 = heap(b0) ? rq(b0 + 8) : 0;
+    if (!heap(it0) || rq(it0) >> 40 != 0x8) GFAIL(6);
+    for (uint32_t i = 0; i < n; i++) {        // the game's own apps end where ours start (a list we already added to)
+        uint64_t b = dq[5 + i], it = heap(b) ? rq(b + 8) : 0; if (!heap(it)) GFAIL(7);
+        uint32_t id = rdw(it + 8); if (id - 0x1000u < 0x1000u) { n = i; break; }   // ours (0x1000..0x1fff, as g.asm's ourbox): apps may not have registered yet
+    }
+    if (n < 4) GFAIL(8);
+    uint64_t itl = rq(dq[5 + n - 1] + 8);
+    uint64_t ty[2] = {rq(it0), dq[4]}; uint32_t last = rdw(itl + 8);
     g_gity = ty[0]; g_gbty = ty[1];
     w64(GLTY, lo[0]); dw(GITY, ty, 16); w32(GLAST, last);
-    L("grid: types list %lx item %lx box %lx, last app %08x", (unsigned long)lo[0], (unsigned long)g_gity, (unsigned long)g_gbty, last);
+    L("grid: types list %lx item %lx box %lx, %u game apps now, last app %08x", (unsigned long)lo[0], (unsigned long)g_gity, (unsigned long)g_gbty, n, last);
+    return;
+fail:
+    if (l != said || n != saidn || why != saidwhy) { said = l; saidn = n; saidwhy = why;
+        L("grid: app list %lx not usable yet (check %u, %u entries, array %u)", (unsigned long)l, why, n, (unsigned)dq[1]); }
+    #undef GFAIL
 }
 static uint64_t handle_entry(uint64_t slot) {
     uint64_t hp = rq(AHEAP), base = rq(hp + 0x1620 + 8); uint32_t stride = rdw(hp + 0x1620 + 0x14), cnt = rdw(hp + 0x1620 + 0x38);
@@ -2110,6 +2127,9 @@ int main(void) {
         if (g_mlost && g_pid > 0) {   // the game freed our models (a session / loading change): models, grid objects and values again
             g_mlost = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
             g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_gobj = g_goff = g_gity = g_gbty = 0;
+            { uint32_t q = rdw(AREQ); if (q == 1 || q == 5 || q == 8) w32(AREQ, 0); }   // a request still waiting would run on the freed class
+            g_htype = 0; w64(ATYPE, 0);   // the load freed the class too: reading the old one faults the game (exit 0x8b);
+                                          // the binding walker finds the new one the next time the phone is used
             g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_armed = -1; g_inapp = g_held = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
             sync_reset(); set_int(3, 0); card_update();
         }
