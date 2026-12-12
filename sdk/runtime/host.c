@@ -140,15 +140,13 @@ static const uint8_t PORIG[8] = {0x55, 0x48, 0x89, 0xe5, 0x41, 0x57, 0x41, 0x56}
 #define AZERO (CTL + 0xfa8)
 #define AHIDX (CTL + 0xfac)
 #define AINIT (CTL + 0xfb0)
-#define WREQ  (CTL + 0xfd0)
 #define AENT  (CTL + 0xfd8)
-#define WLIST (CTL + 0xfe0)
 #define TCOPY (CTL + 0x1000)
 #define ASEL  (CTL + 0x1058)
-#define WSEL  (CTL + 0x105c)
-#define WN2   (CTL + 0x780)   // u32 1 = the same request also applies WLIST2 to model WSEL2 (nt.asm)
-#define WSEL2 (CTL + 0x784)
-#define WLIST2 (CTL + 0x788)
+#define VS1   (CTL + 0x420)   // the values (nt.asm vsvc): seq at the start of a write
+#define VS2   (CTL + 0x424)   // seq at its end
+#define VDONE (CTL + 0x428)   // (cave) the seq applied in full
+#define VDATA (CTL + 0x440)   // {u32 mask, u32 gen, 14 x u32 value}
 #define AENT2 (CTL + 0x1060)
 #define CELLPHONE 0xc44a10d7u
 #define EV_FOCUS  0x984750e7u  // CELLPHONE {app id, index}: an app on the home grid got focus
@@ -500,7 +498,9 @@ static int adopt(void) {   // every site jumps to our springboards: an earlier p
     unsigned upd = 0; int relayout = rdw(CTLVER) != CTL_LAYOUT;
     for (int h = 0; h < NHOOK; h++) if ((mask >> h & 1) && (relayout || !hook_same(h))) upd |= 1u << h;
     if (upd) {
-        if (!hooks_drain(relayout ? mask : upd)) {
+        // the always-on hook calls into the notify code (NT_SVC): replacing either, both stay off until no thread is in them
+        unsigned dm = upd; if ((upd & (1u << H_NT | 1u << H_PP)) && (mask >> H_PP & 1)) dm |= 1u << H_NT | 1u << H_PP;
+        if (!hooks_drain(relayout ? mask : dm)) {
             L("hot update: a game thread was still inside the old code after 5 s (hooks %x off, the game's own code runs): %s", upd, ++tries < 3 ? "trying again" : "left off until the game restarts");
             if (tries < 3) return -1;
             g_legacy = 1; stale_write(); return -2; }
@@ -787,7 +787,7 @@ static void ui_tick(double t) {            // models 1..6 (one at a time), once 
         if (g_ust[k] == 4 || g_ust[k] == 9) continue;
         if (g_ust[k] == 0) {
             if (rdw(APPID) == HOST_ID && ent_ok(rq(ment(k)))) { g_ust[k] = 4; sync_reset(); L("model: adopted %s", MNAME[k]); return; }
-            if (rdw(AREQ) != 9 || rdw(WREQ) || rdw(TREQ)) return;
+            if (rdw(AREQ) != 9 || rdw(TREQ)) return;
             uint64_t init[4] = {0, 0, 0, 0};
             uint64_t slot = k == 1 ? AENT2 + 8 : k >= 5 ? MSLOT5 + (k - 5) * 8 : MSLOT + (k - 2) * 8;   // (AENT2 + 8 = HSLOT2)
             if (w64(ment(k), 0) || w64(slot, 0) || dw(AINIT, init, sizeof init) || w32(AZERO, 0x20) || w32(ANAME, joaat_cs(MNAME[k]))
@@ -827,37 +827,28 @@ static int mready(int m) { return m < 2 ? live() : live() && g_ust[m] == 4; }
 #define TOFF(i) ((i) & 1 ? 0x20 : 0x10)
 static int32_t g_iv[NV]; static uint8_t g_iset[NV], g_isent[NV];
 static char g_tv[NV][PH_TEXTLEN]; static uint8_t g_tset[NV], g_tsent[NV];
+static uint32_t g_vseq, g_vgen, g_vmask, g_vat[NV]; static pid_t g_vpid;   // the last write's seq, gen, mask; the seq that wrote slot i
 static void set_int(int i, int32_t v) { if (g_iset[i] && g_iv[i] == v) return; g_iv[i] = v; g_iset[i] = 1; g_isent[i] = 0; }
 static void set_text(int i, const char *s) {
     char b[PH_TEXTLEN]; memset(b, 0, sizeof b); strncpy(b, s, sizeof b - 1);
     if (g_tset[i] && !strcmp(b, g_tv[i])) return;
     memcpy(g_tv[i], b, sizeof b); g_tset[i] = 1; g_tsent[i] = 0;
 }
-static void sync_reset(void) { memset(g_isent, 0, sizeof g_isent); memset(g_tsent, 0, sizeof g_tsent); }
+static void sync_reset(void) { memset(g_isent, 0, sizeof g_isent); memset(g_tsent, 0, sizeof g_tsent); g_vgen++; }   // (gen: the cave applies every slot again)
+static int applied(int i) { return g_isent[i] && g_vpid == g_pid && (int32_t)(rdw(VDONE) - g_vat[i]) >= 0; }   // slot i's value is in the game
 static void values_sync(void) {
-    if (g_gbusy || !live()) return;
-    if (!rdw(WREQ)) {
-        static int next;                    // up to two models per request, the same game frame (round robin, so a
-        int sel[2], cnt = 0, idx[2][2], ni[2];    // model written every frame never starves the others)
-        uint64_t wl[2][4]; memset(wl, 0, sizeof wl);
-        // the page (model 4) and its copy (model 5) in the same frame: a page shown by one and hidden by the other
-        // would flash for a frame
-        int pg = mready(4) && mready(5) && ((g_iset[8] && !g_isent[8]) || (g_iset[10] && !g_isent[10]));
-        for (int j = 0; j < NMODEL + 2 && cnt < 2; j++) { int m = pg ? (j == 0 ? 4 : j == 1 ? 5 : -1) : j < NMODEL ? (next + j) % NMODEL : -1;
-            if (m < 0 || !mready(m)) continue;
-            int n = 0;
-            for (int i = 2 * m; i < 2 * m + 2; i++) if (g_iset[i] && !g_isent[i]) {
-                wl[cnt][n * 2] = IOFF(i); wl[cnt][n * 2 + 1] = (uint64_t)(uint32_t)g_iv[i]; idx[cnt][n++] = i; }
-            if (!n) continue;
-            sel[cnt] = m; ni[cnt++] = n;
-        }
-        if (cnt && !w32(WSEL, sel[0]) && !dw(WLIST, wl[0], sizeof wl[0]) &&
-            (cnt < 2 || (!w32(WSEL2, sel[1]) && !dw(WLIST2, wl[1], sizeof wl[1]))) && !w32(WN2, cnt - 1) && !w32(WREQ, 1)) {
-            for (int c = 0; c < cnt; c++) for (int k = 0; k < ni[c]; k++) g_isent[idx[c][k]] = 1;
-            if (!pg) next = (sel[cnt - 1] + 1) % NMODEL;
-        }
+    if (!live()) return;
+    // the latest of every value at VDATA (one write: VS1, the data, VS2); the cave applies what changed on its next
+    // run, so a value never waits for the one before it to be taken. Written when a value or a model's readiness changed.
+    uint32_t mask = 0; int pend = 0;
+    for (int i = 0; i < NV; i++) if (g_iset[i] && mready(VMOD(i))) { mask |= 1u << i; pend |= !g_isent[i]; }
+    if (g_vpid != g_pid) { g_vpid = g_pid; g_vseq = rdw(VS2); pend = 1; }   // (a new game, or another phoned wrote before us)
+    if (pend || mask != g_vmask) {
+        uint32_t d[2 + NV], s = g_vseq + 1; d[0] = mask; d[1] = g_vgen; for (int i = 0; i < NV; i++) d[2 + i] = (uint32_t)g_iv[i];
+        if (!w32(VS1, s) && !dw(VDATA, d, sizeof d) && !w32(VS2, s)) {
+            g_vseq = s; g_vmask = mask; for (int i = 0; i < NV; i++) if (mask >> i & 1 && !g_isent[i]) { g_isent[i] = 1; g_vat[i] = s; } }
     }
-    if (!rdw(TREQ)) {                       // up to 4 short texts per request (4 TXT buffers of 0x80); a long one goes
+    if (!g_gbusy && !rdw(TREQ)) {           // up to 4 short texts per request (4 TXT buffers of 0x80); a long one goes
         uint32_t dst[4] = {0}; int n = 0, idx[4];   // alone, across all 4 (they are contiguous: the cave reads to the NUL)
         for (int i = 0; i < NV && n < 4; i++) if (g_tset[i] && !g_tsent[i] && mready(VMOD(i))) {
             int lng = strlen(g_tv[i]) >= 0x80;
@@ -956,7 +947,7 @@ static void grid_tick(double t) {          // make the objects apps still lack (
     }
     for (int k = 0; k < PH_MAXAPPS; k++) {
         if (!A[k].used || !A[k].ready || gobj_of(A[k].id)) continue;
-        if (rdw(AREQ) != 9 || rdw(WREQ) || rdw(TREQ)) return;
+        if (rdw(AREQ) != 9 || rdw(TREQ)) return;
         g_gid = A[k].id; g_gitem = 0;
         uint64_t init[4] = {8, A[k].id, 0x18, 0x100}, ty = g_gity;     // item: {id, label 0}, enabled
         g_gsavety = rq(ATYPE); g_gbusy = 1;
@@ -978,7 +969,7 @@ static void grid_tick(double t) {          // make the objects apps still lack (
     if (grid_publish(tab, n) > 0) L("grid: %d app%s", n, n == 1 ? "" : "s");
     return;
 request_box: {
-        if (rdw(AREQ) != 9 || rdw(WREQ) || rdw(TREQ)) { g_gstate = 9; g_gfail = t; L("grid: busy between item and box"); return; }
+        if (rdw(AREQ) != 9 || rdw(TREQ)) { g_gstate = 9; g_gfail = t; L("grid: busy between item and box"); return; }
         uint64_t init[4] = {0, 0, 0, 0}, ty = g_gbty;
         g_gsavety = rq(ATYPE); g_gbusy = 1;
         if (w64(HSLOT3 + 8, 0) || dw(ATYPE, &ty, 8) || dw(AINIT, init, sizeof init) || w32(AZERO, 0x10) || w32(ANAME, 0) || w32(ASEL, 3)) {
@@ -1653,7 +1644,7 @@ static void fpage_tick(double t) {   // two writes: FPAGE_NONE, then (once that 
     if (g_ftime < 0 || t < g_ftime) return;
     if (g_active < 0 || !A[g_active].single) { g_ftime = -1; return; }
     if (!g_fphase) { set_int(9, FPAGE_NONE); g_fphase = 1; return; }
-    if (!g_isent[9]) return;            // (FPAGE_NONE not written yet)
+    if (!applied(9)) return;            // (FPAGE_NONE not in the game yet)
     g_ftime = -1; g_fphase = 0; set_int(9, g_vpage); L("focus page %d (%s)", g_vpage, A[g_active].slug);
 }
 static void vpage_reset(void) { g_vpage = g_vtab = 0; vpage_force(); }   // an app opens on page 0

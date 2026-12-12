@@ -7,6 +7,8 @@ DEFAULT REL                  ; [CTL+...] RIP-relative (ctl.inc); plain game addr
 ; (the notify cave, in the phone script), so an app chooses where its calls run.
 ;   NCREQ 4: call NCFN(ctx) here, on a script whose id is NCSID (0: any script); 2 busy, 3 done (as with 1).
 ;   NCWHO:   the script id a call ran on (4: this cave); NCVIA: 2 when this cave ran it (an app clears it first).
+;   Changed values and TREQ texts (nt.asm) are applied here too, through NT_SVC: the notify site only runs when a
+;   script posts a notice, which some situations do every frame and others not at all (values waited for seconds).
 ;   NCBEAT:  this cave's calls (it is live and on while this moves); NCSEEN: 8 script ids seen here (slot id & 7).
 ; Script id: the game's own reading (0x561a70): the thread's script context fs:[0] - 0x180 -> +8 -> +0x350.
 ; An app pins its calls to one script: what a call does on behalf of a script (spawn, hide, freeze, claim) belongs to
@@ -24,6 +26,9 @@ NCSEEN equ CTL+0xe78         ; 8 x u32 (cave): script ids seen (slot id & 7, the
 NCARGS equ CTL+0x650
 NCCTX  equ CTL+0xea8
 NCDONE equ CTL+0xed8
+VS2    equ CTL+0x424         ; (nt.asm: the values)
+VDONE  equ CTL+0x428
+TREQ   equ CTL+0x500
 ORG PP_BODY
     inc dword [NCBEAT]           ; (not locked: a liveness count)
     mov r11, [fs:0]              ; r10 / r11 only until a request: the handler's argument registers stay as they came
@@ -46,6 +51,12 @@ ORG PP_BODY
     je .seen
     mov [r10], r11d
 .seen:
+    mov r10d, [VS2]              ; changed values (nt.asm vsvc)
+    cmp r10d, [VDONE]
+    jne .svc
+    cmp dword [TREQ], 1
+    je .svc
+.nc:
     cmp dword [NCREQ], 4
     jne .out
     mov r10d, [NCSID]
@@ -93,3 +104,9 @@ ORG PP_BODY
     pop rdi
 .out:
     jmp SPRING2+SB_TAIL          ; (the springboard's tail runs the site's own instructions)
+.svc:                            ; (rsp 8 mod 16 here, as at the site: the call enters NT_SVC as any call)
+    push r11                     ; the script id (NT_SVC keeps the rest)
+    call NT_SVC
+    pop r11
+    jmp .nc
+          ; (the springboard's tail runs the site's own instructions)

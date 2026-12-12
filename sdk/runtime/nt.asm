@@ -29,17 +29,21 @@ RAWTY equ 0xeab69a0          ; RawText script type (static)
 AFIN  equ CTL+0x1078          ; u64 finalizer chosen by 0x139ff70 (diagnostic; inside TCOPY's unused tail)
 TCOPY equ CTL+0x1000          ; AREQ 5: 0x80 bytes of the type object copied here (AREQ -> 6)
 AINIT equ CTL+0xfb0          ; 2 x {u64 offset (0 = none), u64 value} written before registering
-WREQ  equ CTL+0xfd0          ; u32: 1 = apply WLIST + notices (cave: 2 busy, 0 done)
+; the values (host.c values_sync): the host keeps the latest of every value here; the cave applies what changed
+; (VS2 != VDONE) on its next run, whatever the host is doing. The host writes VS1, then VDATA, then VS2 (separate
+; writes); a copy is whole when VS2 (read first) equals VS1 (read last).
+VS1   equ CTL+0x420          ; u32 seq: the host starts a write
+VS2   equ CTL+0x424          ; u32 seq: the host finished it
+VDONE equ CTL+0x428          ; u32 (cave) the seq applied in full
+VLOCK equ CTL+0x42c          ; u32 (cave) 1 while applying (the notices re-enter this code)
+VDATA equ CTL+0x440          ; {u32 mask (slots to apply), u32 gen (changed: apply every slot again), 14 x u32 value}
+VAPP  equ CTL+0x480          ; 14 x u32 (cave) the value each slot last got
+VGENA equ CTL+0x4b8          ; u32 (cave) the gen applied
 AENT  equ CTL+0xfd8          ; u64 address of the object's handle-table entry (payload finds it)
-WLIST equ CTL+0xfe0          ; 2 x {u64 offset (0 = none), u64 value}
 AIDX  equ CTL+0xf2c          ; u32 next ring slot
 ARING equ CTL+0xf40          ; 8 x u64: args[0] of recent calls (diagnostic)
 ASEL  equ CTL+0x1058          ; u32 object for AREQ 1/8: 0 = model 0 (HSLOT/AENT), 1 = model 1 (HSLOT2/AENT2), 2/3 grid item/box,
                              ; 4/5/6 = models 2/3/4 (MSLOT/MENT, MENT4), 7/8 = models 5/6 (MSLOT5, MENT4 + 8 / + 0x10)
-WSEL  equ CTL+0x105c          ; u32 object for WREQ
-WN2   equ CTL+0x780          ; u32: 1 = WREQ also applies WLIST2 to WSEL2 (a second model in the same frame)
-WSEL2 equ CTL+0x784          ; u32 object for WLIST2
-WLIST2 equ CTL+0x788         ; 2 x {u64 offset (0 = none), u64 value}
 AENT2 equ CTL+0x1060          ; u64 model 1's handle-table entry
 HSLOT2 equ CTL+0x1068         ; {u32 handle, u32 owner} of model 1
 GREQ  equ CTL+0x700          ; u32 1 = append our app-grid entry whenever the list is the game's 14 (payload arms it)
@@ -101,10 +105,11 @@ ORG NT_BODY
     je .tread
     cmp dword [AREQ], 8
     je .pub
-    cmp dword [WREQ], 1
-    je .write
+    mov r11d, [VS2]              ; (r11: scratch at the native's entry)
+    cmp r11d, [VDONE]
+    jne .svc
     cmp dword [TREQ], 1
-    je .text
+    je .svc
     cmp dword [NFLAG], 0
     jne .work
 .orig:
@@ -263,7 +268,12 @@ ORG NT_BODY
 .pubx:
     mov dword [AREQ], 9
     jmp .aout
-.text:                           ; RawText fields, the game's way: 0x40179e0(&tmp, utf8) / 0x13ac190(&tmp) for "",
+.svc:
+    sub rsp, 8                   ; (service is entered like any call: rsp 8 mod 16)
+    call service
+    add rsp, 8
+    jmp .orig
+..@tsvc:                            ; RawText fields, the game's way: 0x40179e0(&tmp, utf8) / 0x13ac190(&tmp) for "",
     call save                    ; store + card mark, then the field notice (rawset)
     mov eax, 1
     mov ecx, 2
@@ -291,7 +301,7 @@ ORG NT_BODY
     mov dword [TREQ], 0
 .tout:
     call restore
-    jmp .orig
+    ret
 
 .ncall:
     call save
@@ -319,56 +329,6 @@ ORG NT_BODY
 .afail:
     mov dword [AREQ], 4
 .aout:
-    call restore
-    jmp .orig
-.write:
-    call save
-    mov eax, 1
-    mov ecx, 2
-    lock cmpxchg dword [WREQ], ecx
-    jnz .wout
-    mov ecx, [WSEL]
-    call cur                     ; current address, a live object of our type, checked at write time
-    jne .wdone
-    mov rcx, [WLIST]
-    test rcx, rcx
-    jz .w2
-    mov rax, [WLIST+8]
-    mov [r12+rcx], rax
-    lea rax, [r12+rcx]
-    call notice
-.w2:
-    mov rcx, [WLIST+16]
-    test rcx, rcx
-    jz .wpub
-    mov rax, [WLIST+24]
-    mov [r12+rcx], rax
-    lea rax, [r12+rcx]
-    call notice
-.wpub:                            ; (root registered once; the per-field notices refresh the bindings)
-    cmp dword [WN2], 0           ; a second model in the same frame (a scroll and a sprite stay in step)
-    je .wdone
-    mov ecx, [WSEL2]
-    call cur
-    jne .wdone
-    mov rcx, [WLIST2]
-    test rcx, rcx
-    jz .w4
-    mov rax, [WLIST2+8]
-    mov [r12+rcx], rax
-    lea rax, [r12+rcx]
-    call notice
-.w4:
-    mov rcx, [WLIST2+16]
-    test rcx, rcx
-    jz .wdone
-    mov rax, [WLIST2+24]
-    mov [r12+rcx], rax
-    lea rax, [r12+rcx]
-    call notice
-.wdone:
-    mov dword [WREQ], 0
-.wout:
     call restore
     jmp .orig
 ; save/restore: everything a C call may clobber + rbx/r12, keeping rsp 16-aligned for calls made in between
@@ -547,3 +507,93 @@ cur:                             ; ecx = model 0..6 -> r12 = its current address
     or eax, 1                    ; ZF = 0
     ret
 
+service:                         ; NT_SVC (also the always-on hook's, pp.asm): changed values and a waiting TREQ, served
+    sub rsp, 8                   ; now (rsp 8 mod 16 at entry; keeps every register but r11 and the flags)
+    mov r11d, [VS2]
+    cmp r11d, [VDONE]
+    je .s2
+    call vsvc
+.s2:
+    cmp dword [TREQ], 1
+    jne .s3
+    call ..@tsvc
+.s3:
+    add rsp, 8
+    ret
+vsvc:                            ; apply the slots whose value changed (or all, for a new gen); VDONE once all went in
+    call save                    ; (a slot whose model isn't live is tried again on the next run)
+    xor eax, eax
+    mov ecx, 1
+    lock cmpxchg dword [VLOCK], ecx
+    jnz .vout
+    push r13
+    push r14
+    sub rsp, 0x40                ; the copy: mask, gen, 14 values (rsp stays 16-aligned)
+    mov r13d, [VS2]
+    lea rsi, [VDATA]
+    mov rdi, rsp
+    mov ecx, 16
+    rep movsd
+    cmp r13d, [VS1]
+    jne .vfree                   ; the host is writing: next run
+    cmp r13d, [VDONE]
+    je .vfree
+    mov eax, [rsp+4]
+    cmp eax, [VGENA]
+    je .vgo
+    xor ebx, ebx                 ; a new gen: every slot differs from what it last got
+    lea rdx, [VAPP]
+.vg:
+    mov eax, [rsp+8+rbx*4]
+    not eax
+    mov [rdx+rbx*4], eax
+    inc ebx
+    cmp ebx, 14
+    jb .vg
+    mov eax, [rsp+4]
+    mov [VGENA], eax
+.vgo:
+    xor r14d, r14d               ; 1: a slot didn't go in
+    xor ebx, ebx
+.vl:
+    bt dword [rsp], ebx
+    jnc .vn
+    mov eax, [rsp+8+rbx*4]
+    lea rdx, [VAPP]
+    cmp eax, [rdx+rbx*4]
+    je .vn
+    mov ecx, ebx                 ; slot i: model i / 2, field 0x08 (even) or 0x18 (odd)
+    shr ecx, 1
+    call cur
+    jne .vmiss
+    mov edx, ebx
+    and edx, 1
+    shl edx, 4
+    add edx, 8
+    mov eax, [rsp+8+rbx*4]       ; (zero-extended: the field is 8 bytes)
+    mov [r12+rdx], rax
+    lea rax, [r12+rdx]
+    call notice
+    mov eax, [rsp+8+rbx*4]
+    lea rdx, [VAPP]
+    mov [rdx+rbx*4], eax
+    jmp .vn
+.vmiss:
+    mov r14d, 1
+.vn:
+    inc ebx
+    cmp ebx, 14
+    jb .vl
+    test r14d, r14d
+    jnz .vfree
+    mov [VDONE], r13d
+.vfree:
+    add rsp, 0x40
+    pop r14
+    pop r13
+    mov dword [VLOCK], 0
+.vout:
+    call restore
+    ret
+    times (NT_SVC - NT_BODY) - ($ - $$) db 0xcc
+    jmp service                  ; NT_SVC (spring.inc)

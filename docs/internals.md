@@ -220,6 +220,14 @@ but it's the middle of the game's table of 4-float values at `0xE3BF370`–`0xE3
 loaded: `0xE7BF370`–`0xE7CF370`). The game appends to it as it meets new values (`0x394d626` in the file, 0x1000
 entries of 16 bytes): our block was entries 713–776, which loading a save reaches. Zero at game start is no proof.
 
+App values (ints) reach the game through a mirror: phoned writes the latest of all 14 at VDATA (VS1, the data, VS2,
+as three writes) and doesn't wait. The notify code applies the slots that changed (`nt.asm` vsvc) and sets VDONE once
+all of them went in; a slot whose model isn't live is tried again on the next run. It runs from the notify site and
+from the always-on hook (through `NT_SVC`): the notify site only runs when some script posts a notice, which some
+situations do every frame and others not at all, so values used to wait for seconds while an app animated. Before
+0.2.3 phoned sent one request (WREQ) and waited for the cave to take it, which capped an app at about 24 updates a
+second. `fpage_tick` waits for VDONE (`applied()`), not for the write.
+
 | offset | what |
 | --- | --- |
 | `0x000–0x020` | load cave: READY, CALLS, BUF, ALLOC, CLAIM, NTAB, WAITS |
@@ -228,6 +236,7 @@ entries of 16 bytes): our block was entries 713–776, which loading a save reac
 | `0x340–0x3c8` | grid handles, count, arrays grown |
 | `0x3d0–0x400` | card and page model handles (MENT, MSLOT, MENT4) |
 | `0x400–0x420` | PhoneExt / PhoneExt2 handles (MENT4 + 8, + 0x10; MSLOT5) |
+| `0x420–0x4bc` | the values: VS1, VS2, VDONE, VLOCK; VDATA (mask, gen, 14 values); VAPP, VGENA (`nt.asm` vsvc) |
 | `0x500–0x540` | text requests, walker hits, ring index |
 | `0x540–0x650` | load log ring (diagnostics) |
 | `0x700–0x764` | grid state, model owner |

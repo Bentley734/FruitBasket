@@ -14,6 +14,7 @@ SB_TAIL equ 0x18             ; an entry's tail: the hook's code jumps here when 
 SBIN    equ CTL+0xee0        ; 4 x u32 threads inside hook i's code (nt, load, ev, wk)
 SBEN    equ CTL+0xef0        ; 4 x u32 1 = run hook i's code (the host sets it; 0 = the game's own code only)
 NT_BODY   equ 0x805ae200     ; the hooks' code (rewritten in place, so these never move): NT 0x770
+NT_SVC    equ NT_BODY+0x768 ; jmp to NT's value / TREQ service (nt.asm), called by the always-on hook
 G_BODY    equ 0x805aea00     ; the grid code NT calls (g.asm, G_MAX 0x640)
 LOAD_BODY equ 0x805af100     ; LOAD_MAX 0x3c0 (the 0x40 before it stay zero)
 EV_BODY   equ 0x805af500     ; LOAD + 0x400
