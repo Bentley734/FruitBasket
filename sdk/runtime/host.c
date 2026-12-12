@@ -360,7 +360,7 @@ struct app {
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
     uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
-    uint8_t live_picture, live_page, live_visible;
+    uint8_t live_picture, live_page, live_visible, live_pad;
     int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre; char painted[65];
         uint8_t *live_frame, *live_pixels;   // complete next frame, and what we last painted
         uint8_t live_pending, live_blocked;
@@ -1016,7 +1016,8 @@ static void reply(struct app *a, const struct sockaddr_in *to, int type, const c
     m.caps = PH_CAP_EXT; m.game = g_pid > 0 ? g_pid : 0;
     if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); }
     if (a && a->live_picture) {
-        m.caps |= PH_CAP_LIVE_PAGE | PH_CAP_PAD;
+        m.caps |= PH_CAP_LIVE_PAGE;
+        if (a->live_pad) m.caps |= PH_CAP_PAD;
         if (live_page_visible(a)) m.caps |= PH_CAP_LIVE_VISIBLE;
     }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
@@ -1663,6 +1664,7 @@ static void net_poll(double t) {
                 a->pic[0].size == 65536 && !pic_shared(a->pic[0].key)) {
                 a->live_picture = 1;
                 a->live_page = m.r.live_page;
+                a->live_pad = !!(m.r.flags & PH_REG_LIVE_PAD);
             }
             L("app %s (%s) registered: id %x, glyph %u, %u events, screen %u bytes, %d pictures", a->slug, a->name, a->id, a->glyph, a->nev, a->ssize, a->npics);
             reply(a, &from, PH_ACK, a->slug, a->token); continue;

@@ -168,7 +168,8 @@ Check `phone_live_picture_supported()` after registration and `phone_live_pictur
 frames. The opt-in is backward compatible on the wire. Older hosts still register the app and report the live
 picture capability as unavailable.
 
-While the host tracks that page as foreground, `phone_pad_state(&held, &pressed)` returns a fresh DualSense snapshot. `held` has
+Apps that also need controller snapshots can add `-DPHONE_LIVE_PAD=1` to `APP_CFLAGS`. While the host tracks
+that page as foreground, `phone_pad_state(&held, &pressed)` returns a fresh DualSense snapshot. `held` has
 the current `PHONE_PAD_*` mask. `pressed` includes new presses since the last read. Both are zero when input
 is unavailable. The first release after opening the page clears its opening press, and the phone's navigation
 events remain available. Putting away the phone directly from a live page still needs console verification.

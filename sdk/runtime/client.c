@@ -38,6 +38,9 @@
 #ifndef PHONE_LIVE_PAGE
 #define PHONE_LIVE_PAGE -1
 #endif
+#ifndef PHONE_LIVE_PAD
+#define PHONE_LIVE_PAD 0
+#endif
 #define LIVE_TICK_US 4000
 #define LIVE_PING_S 0.1
 #define LIVE_VISIBLE_S 0.35
@@ -167,7 +170,7 @@ int phone_live_picture_visible(void) {
     return age >= 0 && age <= LIVE_VISIBLE_S;
 }
 int phone_pad_state(uint16_t *held, uint16_t *pressed) {
-    if (!phone_live_picture_visible() || !(g_caps & PH_CAP_PAD)) {
+    if (!PHONE_LIVE_PAD || !phone_live_picture_visible() || !(g_caps & PH_CAP_PAD)) {
         *held = *pressed = g_pad.pressed = 0;
         return 0;
     }
@@ -193,7 +196,11 @@ static void send_reg(void) {
     for (int i = 0; i < APP_NEVENTS; i++) { if (i < PH_MAXEV) m.ev[i] = APP_EVENT_HASH[i]; else m.ev_ext[i - PH_MAXEV] = APP_EVENT_HASH[i]; }
     m.nev = APP_NEVENTS < PH_MAXEV ? APP_NEVENTS : PH_MAXEV; m.nev_ext = APP_NEVENTS > PH_MAXEV ? APP_NEVENTS - PH_MAXEV : 0;
     m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = (g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0) | (APP_TAGGED ? PH_REG_TAGGED : 0);
-    if (PHONE_LIVE_PAGE >= 0 && !g_needs) { m.flags |= PH_REG_LIVE_PAGE; m.live_page = PHONE_LIVE_PAGE; }
+    if (PHONE_LIVE_PAGE >= 0 && !g_needs) {
+        m.flags |= PH_REG_LIVE_PAGE;
+        if (PHONE_LIVE_PAD) m.flags |= PH_REG_LIVE_PAD;
+        m.live_page = PHONE_LIVE_PAGE;
+    }
     for (int i = 0; i < m.npages; i++) m.page_size[i] = g_needs ? g_scrsize : g_psz[i];
     for (int i = 0; i < APP_NPICS; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
     m.build = g_needs ? 0 : build_id();
@@ -323,7 +330,7 @@ static void rx(void) {
             else if (!g_screen_ok) { g_screen_ok = 1; L("screen delivered"); }
             if (m.a.have_screen && m.a.pics != (uint32_t)((1ull << APP_NPICS) - 1)) send_pics(m.a.pics);
         } else if (m.h.type == PH_PAD && n == (ssize_t)sizeof m.p && m.h.len == sizeof m.p && m.p.active <= 1 &&
-                   phone_live_picture_visible() && (g_caps & PH_CAP_PAD)) {
+                   PHONE_LIVE_PAD && phone_live_picture_visible() && (g_caps & PH_CAP_PAD)) {
             fb_pad_receive(&g_pad, m.p.sequence, m.p.active, m.p.held, phone_now());
         } else if (m.h.type == PH_EVENT && n >= (ssize_t)sizeof m.e) {
             if (m.e.ev < 0xE0) note_repeat(m.e.ev);

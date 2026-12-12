@@ -165,6 +165,7 @@ static void test_live(void) {
     now += .03; pics_tick(now);
     assert(chunks == 49 && burst_sleeps == 6 && last_generation == 1);
     pad(10, 0x0101, 1);
+#if PHONE_LIVE_PAD
     assert(phone_pad_state(&held, &pressed) && held == 0x0101 && pressed == held);
     pad(11, 0x0101, 1);
     pad(10, 0x0200, 1);
@@ -174,6 +175,10 @@ static void test_live(void) {
     pad(13, 1, 1);
     now += .20;
     assert(phone_live_picture_visible() && !phone_pad_state(&held, &pressed) && !held && !pressed);
+#else
+    assert(!g_pad.active && !phone_pad_state(&held, &pressed) && !held && !pressed);
+    now += .20;
+#endif
     now += .20;
     assert(!phone_live_picture_visible());
     ack(PH_CAP_LIVE_PAGE | PH_CAP_PAD, 3);
@@ -189,12 +194,13 @@ static void test_live(void) {
 int main(void) {
     send_reg();
     assert((!!(registration.flags & PH_REG_LIVE_PAGE)) == (PHONE_LIVE_PAGE >= 0));
+    assert((!!(registration.flags & PH_REG_LIVE_PAD)) == (PHONE_LIVE_PAGE >= 0 && PHONE_LIVE_PAD));
 #if PHONE_LIVE_PAGE >= 0
     assert(registration.live_page == PHONE_LIVE_PAGE);
 #endif
     g_needs = 1;
     send_reg();
-    assert(!(registration.flags & PH_REG_LIVE_PAGE));
+    assert(!(registration.flags & (PH_REG_LIVE_PAGE | PH_REG_LIVE_PAD)));
     g_needs = 0;
     if (PHONE_LIVE_PAGE < 0) test_legacy(); else test_live();
     assert(!g_evs);
@@ -206,10 +212,11 @@ int main(void) {
         work = Path(directory)
         test_source = work / "live_client.c"
         test_source.write_text(harness, encoding="utf-8")
-        for page in (-1, 1):
-            executable = work / f"client-{page}.exe"
+        for page, pad in ((-1, 0), (1, 0), (1, 1)):
+            executable = work / f"client-{page}-{pad}.exe"
             subprocess.run([
                 args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", f"-DPHONE_LIVE_PAGE={page}",
+                f"-DPHONE_LIVE_PAD={pad}",
                 "-I", str(runtime), str(test_source), "-o", str(executable),
             ], check=True)
             subprocess.run([str(executable)], check=True)
