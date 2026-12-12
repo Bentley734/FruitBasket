@@ -156,7 +156,7 @@ files out of the repo unless you own them.
 FruitBasket 0.2.4 can buffer up to four moving pictures at once, or two at 256 × 256. When the buffers are full,
 other pictures may tear. Older hosts show about 2 frames a second.
 
-To show frames together with this tick’s integers, call `phone_sync_frames(mask)` before `phone_frame()` in
+To show frames together with this tick's integers, call `phone_sync_frames(mask)` before `phone_frame()` in
 `app_tick()`. Set bit `i` for each picture slot you want to include (up to four). Check `PH_CAP_COMMIT` for
 128 × 128 frames and `PH_CAP_COMMIT_64K` for 256 × 256 or for slots declared with `app.picture(None, slot=...)`.
 Those slots borrow a picture only while the app is shown. Call `phone_sync_frames(0)` to stop grouping updates.
@@ -166,6 +166,26 @@ shows the other app's images. Every app picks from the same pool in the same ord
 pictures a reserved set (`picture.RESERVED`). Images every app draws the same (link logos, look's back chevron) use
 `picture.SHARED`. Build every app against the same SDK: an older copy's logo pixels differ, and only one app paints a
 shared texture.
+
+### Live pages and controller input
+
+For a single-screen app, set `APP_CFLAGS := -DPHONE_LIVE_PAGE=1` before including [sdk/app.mk](../sdk/app.mk).
+The number is the page index, starting at 0. This reserves picture slot 0 for that page. Register a 256 × 256
+still with `app.picture('cover.png', 256)` before adding other pictures. If you set `App(icon=...)`, the icon
+already takes slot 0. You can use `app.icon_texture` for the image on your live page.
+
+Check `phone_live_picture_supported()` after registration. Older hosts return 0 and keep the still.
+While `phone_live_picture_visible()` is true, send up to 30 frames a second with
+`phone_picture(0, pixels, 65536)`. Use 256 × 256 BC7 mode 6 in the same order as
+[`picture.bc7()`](../sdk/layout/phonekit/picture.py). The client ticks faster on this page. Pace your frames
+with the time passed to `app_tick()`. Only the latest frame waits to go out. `phone_picture(0, NULL, 0)`
+discards it. The host puts the still back when you leave the page. Other picture slots work as usual.
+
+For DualSense buttons, also set `APP_CFLAGS += -DPHONE_LIVE_PAD=1`. Call `phone_pad_state(&held, &pressed)`
+with two `uint16_t` values. Check the [`PHONE_PAD_*` bits](../sdk/runtime/phone.h) in `held` for buttons down
+now and in `pressed` for new presses since your last read. Release all buttons after opening the page so the
+opening press stays out of the app. Without a fresh sample the call returns 0 and clears both values.
+Phone navigation still works. Putting the phone away without a navigation event still needs a console test.
 
 ### Events
 
@@ -228,6 +248,7 @@ The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
   needs it and adds the requirement: on an older FruitBasket the app shows its Needs screen. `phone_page()` is
   ignored there. `phone_host_caps()` says what the host has (`PH_CAP_EXT`)
 - 32 bindings per value in a screen (the game overflows past that)
+- Elements stay in place at runtime. Images keep their aspect ratio by default. For movement, draw inside the picture.
 - one home-screen card
 - pictures replace borrowed game textures: 21 available
 - no text input, notifications or sounds yet

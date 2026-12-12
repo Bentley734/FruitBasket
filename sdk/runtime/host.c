@@ -364,7 +364,9 @@ struct app {
     uint32_t flip, primed, at; double since, vdt; int published, forced;   // submitted, waiting for VDONE
     uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
+    uint8_t live_picture, live_page, live_visible, live_pad, legacy_page;
     int npics; struct pic {
+        uint8_t *still;   // live page: the registered image while data holds frames (orig is the game's)
         uint8_t sync, staged, accepted, *queued;   // staged for a commit, complete gen, last submitted gen, its pixels until VDONE
         uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint, live, lnew; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre, tlive; char painted[65]; } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving   // live: moving pictures (phone_frame), lnew: a frame not shown yet
 };
@@ -1023,11 +1025,23 @@ static void wk_poll(uint32_t *seen) {
 }
 
 // ---- apps over UDP ----
+static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
+static int live_page_visible(const struct app *a) {
+    return a->live_picture && a->shown && !a->stale && g_inapp && live() &&
+           g_active >= 0 && a == &A[g_active] && g_vpage == a->live_page;
+}
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
     m.caps = PH_CAP_EXT | PH_CAP_SHOWN | PH_CAP_LIVE | PH_CAP_COMMIT | PH_CAP_COMMIT_64K; m.game = g_pid > 0 ? g_pid : 0;
     if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); m.shown = (uint8_t)a->shown; }
+    if (a && a->legacy_page) {   // #9 builds read bits 2/4/8 as page/visible/pad, not shown/live/commit
+        m.caps = PH_CAP_EXT | (a->live_picture ? 2 : 0) | (live_page_visible(a) ? 4 : 0) | (a->live_pad ? 8 : 0);
+    } else if (a && a->live_picture) {
+        m.caps |= PH_CAP_LIVE_PAGE;
+        if (a->live_pad) m.caps |= PH_CAP_PAD;
+        if (live_page_visible(a)) m.caps |= PH_CAP_LIVE_VISIBLE;
+    }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
 // ---- pictures: an app's images painted into borrowed game textures (phonekit/picture.py) ----
@@ -1079,6 +1093,16 @@ static const uint64_t SHARED_KEYS[] = {0x198f742788730ae4ull /* vehicle_searchli
     0xc1214258f5801270ull /* vehicle_anchor */, 0x987d1b09192fc583ull /* vehicle_anchor_off */, 0x4790a0ee9d37062eull /* vehicle_suspension */,
     0xc2c36771d08d6e80ull /* vehicle_searchlight_off: look's back chevron */};
 static int pic_shared(uint64_t key) { for (size_t i = 0; i < sizeof SHARED_KEYS / sizeof *SHARED_KEYS; i++) if (SHARED_KEYS[i] == key) return 1; return 0; }
+static void live_page_register(struct app *a, const struct ph_reg *reg) {
+    // Preserve #9's original registration and unflagged frames for apps built before 0.2.4.
+    a->legacy_page = !!(reg->flags & 0x20);
+    const struct pic *p = &a->pic[0];
+    if (!(reg->flags & PH_REG_LIVE_PAGE) && !a->legacy_page) return;
+    if (!a->single || reg->live_page >= PH_VPAGES || !a->npics || p->w != 256 || p->h != 256 ||
+        p->fmt != 0x62 || p->size != 65536 || pic_shared(p->key)) return;
+    a->live_picture = 1; a->live_page = reg->live_page;
+    a->live_pad = !!(reg->flags & (a->legacy_page ? 0x40 : PH_REG_LIVE_PAD));
+}
 static struct pic *pic_other(uint64_t key, const struct app *except) {   // another app's picture in this texture
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && &A[k] != except) for (int i = 0; i < A[k].npics; i++) if (A[k].pic[i].key == key) return &A[k].pic[i];
     return NULL;
@@ -1147,13 +1171,26 @@ static void live_end(struct ring *r, const char *why) {   // the texture back on
     if (onus) {
         uint8_t e[32];
         if (!ours) { if (!dr(r->entry, e, 32)) dw(r->orig, e, 32); }   // the game re-levelled it through our record: that's its record now
-        else if (tex_check(r->tex, p, &mem) && mem == p->mem) pic_paint(p, mem);   // (shown from our buffers meanwhile: no tearing)
+        else if (tex_check(r->tex, p, &mem) && mem == p->mem && (!p->still || pic_restore_matches(p))) pic_paint(p, mem);   // (shown from our buffers meanwhile: no tearing)
         w32(r->tex + 0x78, (uint32_t)r->orig);
     } else if (g_pid > 0) gm_entry_lost((int)(r - g_lv));   // the game rebuilt the texture: its destructor may have freed our record
     L("moving picture %d stopped (%s): %d frames%s", (int)(r - g_lv), why, r->nf, onus ? "" : ", the game had rebuilt its texture");
     memset(r, 0, sizeof *r);
 }
-static void live_end_all(const char *why) { for (int k = 0; k < LIVE_MAX; k++) if (g_lv[k].p) live_end(&g_lv[k], why); }
+static void live_page_restore(struct pic *p) {
+    if (p->gen) p->ngot = p->size / PH_CHUNK;   // no completing a partial frame on re-entry
+    if (!p->still) return;
+    free(p->data); p->data = p->still;
+    p->live = p->lnew = 0;
+    struct ring *r = live_ring(p);
+    if (r) live_end(r, "left the live page");
+    else if (pic_restore_matches(p)) pic_paint(p, p->mem);   // idle ring or plain overwrite
+    p->still = NULL;
+}
+static void live_end_all(const char *why) {
+    for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && A[k].live_picture) live_page_restore(&A[k].pic[0]);
+    for (int k = 0; k < LIVE_MAX; k++) if (g_lv[k].p) live_end(&g_lv[k], why);
+}
 static struct ring *live_start(struct pic *p) {   // p gets a ring: NULL = none free, or it can't
     struct ring *r = NULL; uint64_t mem = 0, tex = p->tex, va = 0, entry = 0; uint32_t d[8];
     for (int k = 0; k < LIVE_MAX && !r; k++) if (!g_lv[k].p) r = &g_lv[k];
@@ -1266,8 +1303,10 @@ static void pics_tick(double t) {          // every 0.5 s a pass over every pict
     cur = -1;
 }
 static void pics_release(struct app *a) {  // the textures' own pixels back
-    for (int k = 0; k < LIVE_MAX; k++) if (g_lv[k].p >= a->pic && g_lv[k].p < a->pic + PH_MAXPICS) live_end(&g_lv[k], "the app went away");
+    if (a->live_picture) live_page_restore(&a->pic[0]);
     for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i];
+        struct ring *r = live_ring(p);
+        if (r) live_end(r, "the app went away");
         free(p->queued);
         struct pic *o = pic_other(p->key, a);
         if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // another app's picture takes the texture next
@@ -1320,7 +1359,6 @@ static void ids_note(const char *slug, uint32_t id) {
     char b[32 * 40]; int n = 0; for (int j = 0; j < g_nids; j++) n += snprintf(b + n, sizeof b - n, "%s\t%x\n", g_ids[j].slug, g_ids[j].id);
     fb_put(IDSF, b, (size_t)n);
 }
-static int g_vpage, g_vtab;           // the active single-screen app's page, its last tab
 static void vpage_force(void);
 // phoned/apps: the apps registered now, "<slug>\t<name>\t<version>" a line (FruitBasket's Installed lists those with no install
 // folder too: an app sent straight to the ELF loader). Rewritten when the list changes.
@@ -1379,9 +1417,18 @@ static int pic_gen_newer(uint8_t g, uint8_t cur) {
     unsigned d = ((unsigned)g + 255 - cur) % 255;
     return d && d < 128;
 }
+static int live_bc7_valid(const uint8_t *pixels, size_t size) {
+    for (size_t i = 0; i < size; i += 16) if ((pixels[i] & 0x7f) != 0x40) return 0;
+    return 1;
+}
 static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // a piece of one of the app's pictures
     if (n >= (ssize_t)offsetof(struct ph_pic, data) && mp->idx < a->npics && ph_pic_chunk_valid(mp, (size_t)n, a->pic[mp->idx].size)) {
                 struct pic *p = &a->pic[mp->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+                int page = a->live_picture && !mp->idx;
+                if (page) {
+                    if (!mp->gen) { if (p->done || mp->flags) return; }
+                    else if (!p->done || !live_page_visible(a) || mp->flags != (a->legacy_page ? 0 : PH_PIC_LIVE)) return;
+                }
                 int sync = mp->flags & (PH_PIC_SYNC | PH_PIC_TEMP);
                 if (sync == PH_PIC_TEMP) return;
                 if (sync && (!(mp->flags & PH_PIC_LIVE) || !mp->gen || p->size > PH_SYNC_SIZE || !a->shown)) return;
@@ -1395,10 +1442,15 @@ static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // 
                 if (dst && p->ngot < nch) {
                     memcpy(dst + mp->off, mp->data, mp->n);
                     if (!p->got[mp->off / PH_CHUNK]) { p->got[mp->off / PH_CHUNK] = 1; p->ngot++; }
+                    if (p->ngot == nch && page && !live_bc7_valid(dst, p->size)) {
+                        if (!p->done) { memset(p->got, 0, nch); p->ngot = 0; }
+                        return;
+                    }
                     if (p->ngot == nch && sync) p->staged = mp->gen;   // keep even the first frame out of pic_tick
                     else if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
                     else if (p->ngot == nch) { uint8_t *t = p->data; p->data = p->stage; p->stage = t;
-                        p->live = mp->flags & PH_PIC_LIVE; if (p->live) p->lnew = 1; else p->mem = 0; }   // live: live_tick; else painted on the next tick
+                        if (page && !p->still) { p->still = p->stage; p->stage = NULL; }
+                        p->live = page || (mp->flags & PH_PIC_LIVE); if (p->live) p->lnew = 1; else p->mem = 0; }   // live: live_tick; else painted on the next tick
                 } }
 }
 // ---- code space for payloads (fbcode.h, PH_CODE): blocks of the free end of a game module's code ----
@@ -1737,7 +1789,7 @@ static void commit_receive(struct app *a, const struct ph_commit *c, double t) {
     if (!a->shown || (a->commit.h.type && (int32_t)(c->seq - a->commit.seq) <= 0)) return;
     int count = 0;
     for (int i = 0; i < PH_MAXPICS; i++) if (c->gen[i] &&
-        (i >= a->npics || a->pic[i].size > PH_SYNC_SIZE || ++count > PH_SYNC_MAX)) return;
+        ((!i && a->live_picture) || i >= a->npics || a->pic[i].size > PH_SYNC_SIZE || ++count > PH_SYNC_MAX)) return;
     a->commit = *c; if (!a->waiting) a->waiting = t;
     lag_rx();
 }
@@ -1852,6 +1904,7 @@ static void net_poll(double t) {
                 if (!p->data || !p->got) { free(p->data); free(p->got); memset(p, 0, sizeof *p); break; }
                 a->npics++;
             }
+            live_page_register(a, &m.r);
             L("app %s (%s) registered: id %x, glyph %u, %u events, screen %u bytes, %d pictures", a->slug, a->name, a->id, a->glyph, a->nev, a->ssize, a->npics);
             reply(a, &from, PH_ACK, a->slug, a->token); continue;
         }
@@ -1923,7 +1976,14 @@ static void shown_tick(void) {
     for (int k = 0; k < PH_MAXAPPS; k++) {
         struct app *a = &A[k]; if (!a->used) continue;
         int s = a->ready && g_active == k && g_inapp && live() && g_phoneseen;
-        if (s == a->shown) continue;
+        int was = a->shown; a->shown = s;
+        int visible = live_page_visible(a);
+        if (visible != a->live_visible) {
+            a->live_visible = visible;
+            if (!a->live_visible) live_page_restore(&a->pic[0]);
+            reply(a, &a->addr, PH_ACK, a->slug, a->token);
+        }
+        if (s == was) continue;
         if (!s) {
             a->waiting = 0; a->flip = 0;
             // A temporary frame can borrow a grid icon. Release it even if the app still has grid focus.
@@ -1937,7 +1997,7 @@ static void shown_tick(void) {
                 if (o) { p->mem = o->mem = 0; g_picnow = 1; }
             }
         }
-        a->shown = s; send_event(a, s ? PH_EV_SHOWN : PH_EV_HIDDEN);
+        send_event(a, s ? PH_EV_SHOWN : PH_EV_HIDDEN);
         L("app %s: %s (ready %d, active %d, in an app %d, phone %d: model %d, ui %d %d)", a->slug, s ? "on screen" : "off screen",
           a->ready, g_active == k, g_inapp, live(), g_mstate, g_ust[1], g_mreg);
     }
@@ -1951,6 +2011,7 @@ static void shown_tick(void) {
 // On the home grid a focus applies at once: holding it (it once filtered a stray re-post after Cross) opened the app
 // focused before when Cross came within the hold (seen: Jellyfin FM left, ps5-mvfg focused, Cross 350 ms later).
 static int g_held, g_onpage; static uint32_t g_hold4[4]; static double g_holdt, g_holdfor;
+#include "foreground_pad.h"
 static uint32_t g_lastgrid;   // the grid icon focused when the app was opened (a bounce re-posts it)
 static double ms(void) { double t = phone_now(); return (t - (long)t) * 1000; }   // log: the millisecond   // g_onpage: page n >= 1 on screen
 static void vpage_reset(void);
@@ -2495,14 +2556,24 @@ int main(void) {
                 g_gpend = 0;   // a pending refresh belongs to the previous game process
                 g_pid = p; state = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
                 g_warm.fn = 0; g_warm.retry = 0;
-                for (int k = 0; k < PH_MAXAPPS; k++) { A[k].waiting = 0; A[k].flip = 0; }
+                live_forget();
+                for (int k = 0; k < PH_MAXAPPS; k++) {
+                    struct app *a = &A[k]; a->waiting = 0; a->flip = 0;
+                    if (!a->live_picture) continue;
+                    struct pic *slot = &a->pic[0];
+                    free(slot->orig); slot->orig = NULL;
+                    slot->tex = slot->mem = slot->owned = 0; slot->painted[0] = 0;
+                    live_page_restore(slot);
+                    slot->gen = 0;   // clients start again at generation 1 on PHONE_EV_GAME
+                }
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
                 g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_phoneseen = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
                 set_int(3, 0); card_update();   // values again for the new session
+                shown_tick(); foreground_pad_tick();
                 for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) reply(&A[k], &A[k].addr, PH_ACK, A[k].slug, A[k].token);   // apps: the game changed (ack.game: PHONE_EV_GAME) now, not at their next ping
                 seen_reset(); if (p < 0) pending_apply("the game closed");   // (with a game: pending_live, once you left FruitBasket)
                 if (p < 0) continue;
-                g_cr3 = proc_cr3(p); live_forget(); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }
+                g_cr3 = proc_cr3(p); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }
                 guard_check();   // (the last session's dump, if it came after its last check: before we hook this one)
                 if (g_guard) { L("game %d: not hooked (crash guard: reboot first)", (int)p); state = 4; } else { g_twfrom = time(NULL); g_twatch = (time_t)1 << 62; }   // watched while it runs
             }
@@ -2556,7 +2627,7 @@ int main(void) {
             uint32_t e4[4]; if (dr(EENT + (eseen & 63) * 16, e4, 16)) continue;
             if (e4[0] == CELLPHONE) on_event(e4);
         }
-        PROF(8); focus_tick(t); fpage_tick(t); shown_tick(); live_tick(t); PROF(9);
+        PROF(8); focus_tick(t); fpage_tick(t); shown_tick(); foreground_pad_tick(); live_tick(t); PROF(9);
         if (g_active >= 0) screen_switch(g_active);   // no-op while TAB[3] already holds the active app's page
         if (g_active >= 0 && A[g_active].waiting) commit_submit(&A[g_active], phone_now());
         values_sync();

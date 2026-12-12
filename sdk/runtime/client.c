@@ -16,6 +16,7 @@
 #include <netinet/in.h>
 #include "proto.h"
 #include "phone.h"
+#include "pad_input.h"
 #include "fbcode.h"
 #include "app_gen.h"
 #ifndef APP_TAGGED
@@ -34,8 +35,20 @@
 #ifndef APP_REQ_HOST
 #define APP_REQ_HOST -1
 #endif
+#ifndef PHONE_LIVE_PAGE
+#define PHONE_LIVE_PAGE -1
+#endif
+#ifndef PHONE_LIVE_PAD
+#define PHONE_LIVE_PAD 0
+#endif
+#define LIVE_TICK_S 0.004
+#define LIVE_PING_S 0.1
+#define LIVE_VISIBLE_S 0.35
+#define LIVE_RETRY_S 0.04
 _Static_assert(sizeof APP_SLUG < 24 && sizeof APP_NAME < 48 && APP_NEVENTS <= PH_MAXEV_ALL && APP_NPICS <= PH_MAXPICS && APP_NPAGES <= PH_MAXPAGES, "app_gen.h limits");
 _Static_assert(PHONE_INTS == PH_INTS && PHONE_TEXTS == PH_TEXTS, "phone.h / proto.h");
+
+_Static_assert(PHONE_LIVE_PAGE == -1 || (APP_SINGLE != 0 && APP_NPICS > 0 && PHONE_LIVE_PAGE >= 0 && PHONE_LIVE_PAGE < PH_VPAGES), "live pictures require a slot and a single-screen page");
 
 static FILE *g_f;
 #ifndef PHONE_REPEAT_S
@@ -103,6 +116,11 @@ void phone_text(int i, const char *s) {
 }
 static int g_reg, g_live, g_focused, g_shown, g_screen_ok; static uint32_t g_token;
 
+static double g_acked, g_live_retry;
+static uint32_t g_picture_acks;
+static struct fb_pad_input g_pad;
+static void reset_live_state(void);
+
 // ---- requirements (App(requires=...)): while one is missing the app registers its "Needs" screen instead ----
 static uint32_t g_unmet; static int g_needs, g_variant, g_vshown; static double g_tneeds;
 static const uint8_t *g_scr = APP_SCREEN; static uint32_t g_scrsize = sizeof APP_SCREEN; static const uint32_t *g_psz = APP_PAGE_SIZE;
@@ -111,6 +129,7 @@ static void reregister(const char *why) {
     L("%s", why);
     g_token = g_token * 1103515245u + 12345u;    // a new registration (the host drops the old one)
     g_reg = g_live = g_focused = g_screen_ok = 0;
+    reset_live_state();
 }
 void phone_require(int i, int met) {
     if (i < 0 || i >= APP_NREQ) return;
@@ -146,6 +165,22 @@ static void screen_tick(double t) {   // the screen to register: Needs, else the
 int phone_live(void) { return g_reg && g_live; }
 int phone_focused(void) { return g_reg && g_focused; }
 int phone_shown(void) { return !(g_caps & PH_CAP_SHOWN) ? -1 : g_reg && g_shown; }
+int phone_live_picture_supported(void) {
+    return PHONE_LIVE_PAGE >= 0 && !g_needs && g_reg && (g_caps & PH_CAP_LIVE_PAGE);
+}
+int phone_live_picture_visible(void) {
+    if (!phone_live_picture_supported() || !g_live || phone_shown() != 1 || !(g_caps & PH_CAP_LIVE_VISIBLE)) return 0;
+    double age = phone_now() - g_acked;
+    return age >= 0 && age <= LIVE_VISIBLE_S;
+}
+int phone_pad_state(uint16_t *held, uint16_t *pressed) {
+    if (!PHONE_LIVE_PAD || !phone_live_picture_visible() || !(g_caps & PH_CAP_PAD)) {
+        *held = *pressed = g_pad.pressed = 0;
+        return 0;
+    }
+    return fb_pad_take(&g_pad, phone_now(), held, pressed);
+}
+
 static void shown_set(int s) {   // from PH_EV_SHOWN / PH_EV_HIDDEN, or an ack that says otherwise (the event was lost)
     if (s == g_shown) return;
     g_shown = s; L("%s", s ? "on screen" : "off screen"); app_event(s ? PHONE_EV_SHOWN : PHONE_EV_HIDDEN); g_evs++;
@@ -169,6 +204,11 @@ static void send_reg(void) {
     for (int i = 0; i < APP_NEVENTS; i++) { if (i < PH_MAXEV) m.ev[i] = APP_EVENT_HASH[i]; else m.ev_ext[i - PH_MAXEV] = APP_EVENT_HASH[i]; }
     m.nev = APP_NEVENTS < PH_MAXEV ? APP_NEVENTS : PH_MAXEV; m.nev_ext = APP_NEVENTS > PH_MAXEV ? APP_NEVENTS - PH_MAXEV : 0;
     m.npics = APP_NPICS; m.npages = g_needs ? 1 : APP_NPAGES; m.tabs = g_needs ? 0 : APP_TABS; m.flags = (g_needs ? 0 : APP_SINGLE ? PH_REG_SINGLE : 0) | (APP_TAGGED ? PH_REG_TAGGED : 0);
+    if (PHONE_LIVE_PAGE >= 0 && !g_needs && APP_PICS[0].data) {
+        m.flags |= PH_REG_LIVE_PAGE;
+        if (PHONE_LIVE_PAD) m.flags |= PH_REG_LIVE_PAD;
+        m.live_page = PHONE_LIVE_PAGE;
+    }
     for (int i = 0; i < m.npages; i++) m.page_size[i] = g_needs ? g_scrsize : g_psz[i];
     for (int i = 0; i < APP_NPICS; i++) { m.pic_key[i] = APP_PICS[i].key; m.pic_size[i] = APP_PICS[i].size; m.pic_w[i] = APP_PICS[i].w; m.pic_h[i] = APP_PICS[i].h; m.pic_fmt[i] = APP_PICS[i].fmt; }
     m.build = g_needs ? 0 : build_id();
@@ -184,10 +224,26 @@ static void send_screen(void) {
 }
 // phone_picture(): a picture's current pixels (NULL: the built-in ones) and their generation (0 = as registered)
 static uint8_t *g_pdata[APP_NPICS ? APP_NPICS : 1], g_pgen[APP_NPICS ? APP_NPICS : 1], g_presend[APP_NPICS ? APP_NPICS : 1];
+static void clear_live_picture(void) {
+    free(g_pdata[0]); g_pdata[0] = NULL; g_presend[0] = 0; g_live_retry = 0;
+}
+static void leave_live_page(void) {
+    if (PHONE_LIVE_PAGE < 0) return;
+    clear_live_picture();
+    g_caps &= ~PH_CAP_LIVE_VISIBLE;
+    g_pad.active = 0; g_pad.held = g_pad.pressed = 0;   // keep the sequence to ignore late samples
+}
+static void reset_live_state(void) {
+    g_picture_acks = 0;
+    g_pad = (struct fb_pad_input){0};
+    leave_live_page();
+    if (PHONE_LIVE_PAGE >= 0) g_pgen[0] = 0;
+}
 static struct ph_commit g_commit;
 static uint32_t g_sync;
 static int g_frames;
 void phone_sync_frames(uint32_t mask) {
+    if (PHONE_LIVE_PAGE >= 0) mask &= ~1u;   // slot zero belongs to the live page
     uint32_t limit = (g_caps & PH_CAP_COMMIT_64K) ? PH_SYNC_SIZE : 16384;
     for (int i = 0; i < APP_NPICS; i++) if (APP_PICS[i].size > limit) mask &= ~(1u << i);
     g_sync = g_reg && (g_caps & PH_CAP_COMMIT) && phone_shown() == 1 && __builtin_popcount(mask) <= PH_SYNC_MAX ? mask : 0;
@@ -195,25 +251,37 @@ void phone_sync_frames(uint32_t mask) {
 }
 static void send_pic(int i, uint8_t gen, uint8_t flags) {
     static struct ph_pic m; const uint8_t *d = g_pdata[i] ? g_pdata[i] : APP_PICS[i].data;
+    if (!i && PHONE_LIVE_PAGE >= 0 && !gen) d = APP_PICS[0].data;   // never register a frame as the still
     for (uint32_t off = 0; off < APP_PICS[i].size; off += PH_CHUNK) {
         uint32_t n = APP_PICS[i].size - off < PH_CHUNK ? APP_PICS[i].size - off : PH_CHUNK;
         hdr(&m.h, PH_PIC, offsetof(struct ph_pic, data) + n); m.idx = (uint8_t)i; m.gen = gen; m.flags = flags; m.off = off; m.n = n; memcpy(m.data, d + off, n);
-        tx(&m, offsetof(struct ph_pic, data) + n); if (!(flags & PH_PIC_SYNC)) usleep(300);
+        tx(&m, offsetof(struct ph_pic, data) + n);
+        if (flags & PH_PIC_SYNC) continue;
+        if (!i && PHONE_LIVE_PAGE >= 0 && gen) {
+            if (off + n < APP_PICS[i].size && (off + n) % (4u * PH_CHUNK) == 0) usleep(750);
+        } else usleep(300);
     }
 }
 static void send_pics(uint32_t have) {     // the pictures the host doesn't have yet (a new registration: generation 0)
-    for (int i = 0; i < APP_NPICS; i++) if (APP_PICS[i].data && !(have >> i & 1) && !g_commit.gen[i]) { g_pgen[i] = 0; g_presend[i] = 0; send_pic(i, 0, 0); }
+    for (int i = 0; i < APP_NPICS; i++) if (APP_PICS[i].data && !(have >> i & 1) && !g_commit.gen[i]) {
+        if (i || PHONE_LIVE_PAGE < 0) g_pgen[i] = g_presend[i] = 0;
+        send_pic(i, 0, 0);
+    }
 }
 int phone_picture(int i, const void *bc7, uint32_t size) {
     if (i < 0 || i >= APP_NPICS || !APP_PICS[i].data || (bc7 && size != APP_PICS[i].size)) return -1;
+    int page = !i && PHONE_LIVE_PAGE >= 0;
+    if (page && (!bc7 || !phone_live_picture_visible())) { clear_live_picture(); return 0; }
     if (bc7 ? (g_pdata[i] && !memcmp(g_pdata[i], bc7, size)) : !g_pdata[i]) return 0;   // already showing it
     if (bc7) { if (!g_pdata[i] && !(g_pdata[i] = malloc(size))) return -1; memcpy(g_pdata[i], bc7, size); } else { free(g_pdata[i]); g_pdata[i] = NULL; }
+    if (page) { g_presend[i] = 2; return 0; }   // only the frame sent below consumes a generation
     g_pgen[i] = g_pgen[i] == 255 ? 1 : g_pgen[i] + 1; g_presend[i] = 3;   // sent now and twice more (UDP: the host keeps what it has)
     return 0;
 }
 int phone_frame(int i, const void *bc7, uint32_t size) {   // one frame of moving pictures: sent once, now (the newest wins)
     if (i < 0 || i >= APP_NPICS || !bc7 || size != APP_PICS[i].size) return -1;
     if (!g_reg) return 0;
+    if (!i && PHONE_LIVE_PAGE >= 0) return phone_picture(i, bc7, size);
     int sync = g_sync >> i & 1, temp = !APP_PICS[i].data;
     if (temp && (!sync || !(g_caps & PH_CAP_COMMIT_64K))) return -1;
     if (!g_pdata[i] && !(g_pdata[i] = malloc(size))) return -1;
@@ -223,9 +291,17 @@ int phone_frame(int i, const void *bc7, uint32_t size) {   // one frame of movin
     send_pic(i, g_pgen[i], PH_PIC_LIVE | (sync ? PH_PIC_SYNC : 0) | (temp ? PH_PIC_TEMP : 0));
     return 0;
 }
-static void pics_tick(double t) {          // phone_picture()'s new pixels out, a chunk run per picture at most every 0.4 s
-    static double tl; if (!g_reg || t - tl < 0.4) return; tl = t;
-    for (int i = 0; i < APP_NPICS; i++) if (g_presend[i]) { g_presend[i]--; send_pic(i, g_pgen[i], 0); }
+static void pics_tick(double t) {
+    if (!g_reg) return;
+    // Slot zero uses the same PH_PIC_LIVE ring as phone_frame. Retry once if that frame is still current.
+    if (phone_live_picture_visible() && (g_picture_acks & 1u) && g_presend[0] &&
+        (g_presend[0] == 2 || t >= g_live_retry || t < g_live_retry - LIVE_RETRY_S)) {
+        if (g_presend[0] == 2) g_pgen[0] = g_pgen[0] == 255 ? 1 : g_pgen[0] + 1;
+        g_presend[0]--; g_live_retry = t + LIVE_RETRY_S;
+        send_pic(0, g_pgen[0], PH_PIC_LIVE);
+    }
+    static double tl; if (t - tl < 0.4) return; tl = t;
+    for (int i = PHONE_LIVE_PAGE >= 0; i < APP_NPICS; i++) if (g_presend[i]) { g_presend[i]--; send_pic(i, g_pgen[i], 0); }
 }
 static void send_values(int all) {
     if (g_sync) {
@@ -248,7 +324,6 @@ static void send_values(int all) {
         if (i == 0 && g_needs) needs_text(m.s, PH_TEXTLEN); else memcpy(m.s, g_tv[i], PH_TEXTLEN);   // (the Needs screen's list: its own text 0)
         tx(&m, sizeof m); g_tdirty[i] = 0; }
 }
-static double g_acked;
 int sceUserServiceInitialize(void *); int sceSystemServiceLaunchWebBrowser(const char *uri, void *);
 int phone_open_url(const char *url) {
     static int init; if (!init) { init = 1; sceUserServiceInitialize(0); }
@@ -256,16 +331,17 @@ int phone_open_url(const char *url) {
 }
 static void links(int ev) { for (int i = 0; i < APP_NLINKS; i++) if (APP_LINKS[i].ev == ev && APP_LINKS[i].url) phone_open_url(APP_LINKS[i].url); }
 static void rx(void) {
-    union { struct ph_hdr h; struct ph_ack a; struct ph_event e; uint8_t b[512]; } m;
+    union { struct ph_hdr h; struct ph_ack a; struct ph_event e; struct ph_pad p; uint8_t b[512]; } m;
     for (;;) {
         ssize_t n = recv(g_sock, &m, sizeof m, MSG_DONTWAIT);
         if (n < (ssize_t)sizeof(struct ph_hdr)) return;
         if (m.h.ver != PH_VER || m.h.token != g_token || strncmp(m.h.slug, APP_SLUG, sizeof m.h.slug)) continue;
         if (m.h.type == PH_ACK && n >= (ssize_t)PH_ACK_V3) {
             uint32_t caps = n >= (ssize_t)PH_ACK_V4 ? m.a.caps : 0;   // (an older host: none)
+            if (n < (ssize_t)sizeof m.a) caps &= PH_CAP_EXT;   // pre-shown hosts (including #9) used other bits
             if (n >= (ssize_t)PH_ACK_V5) {   // the game's process (FruitBasket 0.2.0's hosts): a new one -> PHONE_EV_GAME
                 int was = g_game; g_game = m.a.game;
-                if (g_gameknown && g_game != was) { L("the game changed: process %d -> %d", was, g_game); app_event(PHONE_EV_GAME); g_evs++; }
+                if (g_gameknown && g_game != was) { reset_live_state(); L("the game changed: process %d -> %d", was, g_game); app_event(PHONE_EV_GAME); g_evs++; }
                 g_gameknown = 1;
             }
             if (!g_capsknown || caps != g_caps) { L("host caps %x", caps); g_caps = caps; g_capsknown = 1; }
@@ -277,11 +353,18 @@ static void rx(void) {
             g_reg = 1; g_acked = phone_now();
             if (m.a.live != g_live) L("%s", m.a.live ? "live: on the phone" : "not live (no phone yet)");
             g_live = m.a.live; g_focused = m.a.focused;
-            if (n >= (ssize_t)sizeof m.a && (caps & PH_CAP_SHOWN)) shown_set(m.a.shown);
+            g_picture_acks = m.a.pics;
+            if (caps & PH_CAP_SHOWN) shown_set(m.a.shown);
+            if (!phone_live_picture_visible()) leave_live_page();
             if (!m.a.have_screen) send_screen();
             else if (!g_screen_ok) { g_screen_ok = 1; L("screen delivered"); }
             if (m.a.have_screen && m.a.pics != (uint32_t)((1ull << APP_NPICS) - 1)) send_pics(m.a.pics);
+        } else if (m.h.type == PH_PAD && n == (ssize_t)sizeof m.p && m.h.len == sizeof m.p && m.p.active <= 1 &&
+                   PHONE_LIVE_PAD && phone_live_picture_visible() && (g_caps & PH_CAP_PAD)) {
+            fb_pad_receive(&g_pad, m.p.sequence, m.p.active, m.p.held, phone_now());
         } else if (m.h.type == PH_EVENT && n >= (ssize_t)sizeof m.e) {
+            if (m.e.ev == PH_EV_HIDDEN || (m.e.ev >= PH_EV_PAGE && m.e.ev < PH_EV_PAGE + PH_VPAGES &&
+                m.e.ev != PH_EV_PAGE + PHONE_LIVE_PAGE)) leave_live_page();
             if (m.e.ev < 0xE0) note_repeat(m.e.ev);
             if (m.e.ev < APP_NEVENTS) { L("event %s", APP_EVENTS[m.e.ev]); links(m.e.ev); app_event(m.e.ev); g_evs++; }
             else if (PHONE_EV_IS_LEFT(m.e.ev) && (m.e.ev & 0x7f) < APP_NEVENTS) { L("event %s (left)", APP_EVENTS[m.e.ev & 0x7f]); app_event(m.e.ev); g_evs++; }
@@ -289,7 +372,7 @@ static void rx(void) {
             else if (m.e.ev >= 0xE0) { app_event(m.e.ev); g_evs++; }   // the host's: PHONE_EV_PAGE(n), PHONE_EV_CARD_*
         } else if (m.h.type == PH_RESET) {
             if (g_reg) L("host asked to register again");
-            g_reg = g_live = g_focused = g_screen_ok = 0; shown_set(0);
+            g_reg = g_live = g_focused = g_screen_ok = 0; reset_live_state(); shown_set(0);
         }
     }
 }
@@ -309,23 +392,33 @@ int main(void) {
     if (APP_REQ_HOST >= 0) { g_unmet = 1u << APP_REQ_HOST; g_needs = 1; }   // until an ACK says the host has PH_CAP_EXT: never
     screen_tick(phone_now());                                                // our screen on a host without PhoneExt / PAGE2
     app_init();
-    double treg = 0, tping = 0, towner = 0, tvals = 0, ttick = 0;
+    double treg = 0, tping = 0, towner = 0, tvals = 0, ttick = 0, tlive = 0;
     for (;;) {
         // wait until the next tick is due (at most 100 ms), waking as soon as the host sends something (a button press:
         // its reply goes out at once); an early wake doesn't restart the wait, so ticks stay on time
-        { double due = ttick + PHONE_TICK_S - phone_now(); if (due < 0) due = 0; if (due > 0.1) due = 0.1;
+        { double due = ttick + PHONE_TICK_S;
+          if (phone_live_picture_visible() && tlive + LIVE_TICK_S < due) due = tlive + LIVE_TICK_S;
+          due -= phone_now(); if (due < 0) due = 0; if (due > 0.1) due = 0.1;
           fd_set rs; FD_ZERO(&rs); FD_SET(g_sock, &rs); struct timeval w = {0, (int)(due * 1e6)}; select(g_sock + 1, &rs, NULL, NULL, &w); }
         double t = phone_now();
         rx();
-        if (t - ttick < PHONE_TICK_S && !g_evs) continue;   // woken early by something else than an event
-        if (t - ttick < PHONE_TICK_S) { g_evs = 0; app_tick(t); if (g_reg) send_values(0); continue; }   // an event: its effect goes out now
-        ttick = t; g_evs = 0;
+        if (g_reg && t - tping > (phone_live_picture_supported() ? LIVE_PING_S : 1)) {
+            tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p);
+        }
+        if (t - ttick < PHONE_TICK_S) {
+            int fast = phone_live_picture_visible();
+            if (!g_evs && (!fast || t - tlive < LIVE_TICK_S)) continue;
+            g_evs = 0; tlive = t; app_tick(t);
+            if (g_reg) send_values(0);
+            if (fast) pics_tick(t);
+            continue;
+        }
+        ttick = tlive = t; g_evs = 0;
         if (phone_trigger("stop")) break;
         if (t - towner > 1) { towner = t; FILE *o = fopen(DIR "/owner", "r"); char b[32] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
             if (b[0] && strcmp(b, tok)) { L("---- superseded by a newer run (%s), exiting", b); if (g_f) fclose(g_f); return 0; } }
-        if (g_reg && t - g_acked > PH_TIMEOUT) { L("host silent: registering again"); g_reg = g_live = g_focused = g_screen_ok = 0; shown_set(0); }
+        if (g_reg && t - g_acked > PH_TIMEOUT) { L("host silent: registering again"); g_reg = g_live = g_focused = g_screen_ok = 0; reset_live_state(); shown_set(0); }
         if (!g_reg) { if (t - treg > 1) { treg = t; send_reg(); } }
-        else if (t - tping > 1) { tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p); }
         app_tick(t);   // then its values go out in the same tick, not the next one
         if (g_reg) { if (t - tvals > 5) { tvals = t; send_values(1); } else send_values(0); }   // all again now and then (UDP)
         needs_tick(t); screen_tick(t); pics_tick(t);
