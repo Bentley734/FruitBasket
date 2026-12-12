@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.4
+
+- **Phone apps can now show moving pictures at up to 30 frames a second**
+- Apps can use DualSense buttons while their live page is open ([#9](https://github.com/hadobedo/FruitBasket/pull/9), thanks [Bentley734](https://github.com/Bentley734))
+- Fixed some pages starting on a hidden button, so pressing Cross could do two things at once
+
 ## 0.2.3
 
 - **Fixed saves failing to load with FruitBasket running.** Loading a save after opening the phone, or loading twice in a row, no longer closes the game ([#8](https://github.com/hadobedo/FruitBasket/issues/8), thanks [tepaseointenso](https://github.com/tepaseointenso) for tracking it down)
