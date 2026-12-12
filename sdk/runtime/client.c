@@ -90,6 +90,7 @@ static int32_t g_cshow = -1; static uint8_t g_cdirty;
 static int32_t g_page = -1; static uint8_t g_pdirty;
 void phone_page(int n) { if (n < 0 || n >= PH_VPAGES) return; g_page = n; g_pdirty = 1; }   // (sent once: the host moves on from there)
 static uint32_t g_caps; static int g_capsknown;
+static int g_evs;   // events delivered since the last app_tick
 uint32_t phone_host_caps(void) { return g_caps; }
 void phone_card_show(int on) { if (g_cshow == !!on) return; g_cshow = !!on; g_cdirty = 1; }
 void phone_int(int i, int32_t v) { if (i < 0 || i >= PHONE_INTS || g_iv[i] == v) return; g_iv[i] = v; g_idirty[i] = 1; }
@@ -100,7 +101,7 @@ void phone_text(int i, const char *s) {
     memcpy(b, s, n);
     if (!memcmp(b, g_tv[i], sizeof b)) return; memcpy(g_tv[i], b, sizeof b); g_tdirty[i] = 1;
 }
-static int g_reg, g_live, g_focused, g_screen_ok; static uint32_t g_token;
+static int g_reg, g_live, g_focused, g_shown, g_screen_ok; static uint32_t g_token;
 
 // ---- requirements (App(requires=...)): while one is missing the app registers its "Needs" screen instead ----
 static uint32_t g_unmet; static int g_needs, g_variant, g_vshown; static double g_tneeds;
@@ -144,6 +145,11 @@ static void screen_tick(double t) {   // the screen to register: Needs, else the
 }
 int phone_live(void) { return g_reg && g_live; }
 int phone_focused(void) { return g_reg && g_focused; }
+int phone_shown(void) { return !(g_caps & PH_CAP_SHOWN) ? -1 : g_reg && g_shown; }
+static void shown_set(int s) {   // from PH_EV_SHOWN / PH_EV_HIDDEN, or an ack that says otherwise (the event was lost)
+    if (s == g_shown) return;
+    g_shown = s; L("%s", s ? "on screen" : "off screen"); app_event(s ? PHONE_EV_SHOWN : PHONE_EV_HIDDEN); g_evs++;
+}
 
 // ---- the host link ----
 static int g_sock = -1; static struct sockaddr_in g_host;
@@ -178,30 +184,58 @@ static void send_screen(void) {
 }
 // phone_picture(): a picture's current pixels (NULL: the built-in ones) and their generation (0 = as registered)
 static uint8_t *g_pdata[APP_NPICS ? APP_NPICS : 1], g_pgen[APP_NPICS ? APP_NPICS : 1], g_presend[APP_NPICS ? APP_NPICS : 1];
-static void send_pic(int i, uint8_t gen) {
+static struct ph_commit g_commit;
+static uint32_t g_sync;
+static int g_frames;
+void phone_sync_frames(uint32_t mask) {
+    uint32_t limit = (g_caps & PH_CAP_COMMIT_64K) ? PH_SYNC_SIZE : 16384;
+    for (int i = 0; i < APP_NPICS; i++) if (APP_PICS[i].size > limit) mask &= ~(1u << i);
+    g_sync = g_reg && (g_caps & PH_CAP_COMMIT) && phone_shown() == 1 && __builtin_popcount(mask) <= PH_SYNC_MAX ? mask : 0;
+    for (int i = 0; i < APP_NPICS; i++) if (!(g_sync >> i & 1)) g_commit.gen[i] = 0;
+}
+static void send_pic(int i, uint8_t gen, uint8_t flags) {
     static struct ph_pic m; const uint8_t *d = g_pdata[i] ? g_pdata[i] : APP_PICS[i].data;
     for (uint32_t off = 0; off < APP_PICS[i].size; off += PH_CHUNK) {
         uint32_t n = APP_PICS[i].size - off < PH_CHUNK ? APP_PICS[i].size - off : PH_CHUNK;
-        hdr(&m.h, PH_PIC, offsetof(struct ph_pic, data) + n); m.idx = (uint8_t)i; m.gen = gen; m.off = off; m.n = n; memcpy(m.data, d + off, n);
-        tx(&m, offsetof(struct ph_pic, data) + n); usleep(300);
+        hdr(&m.h, PH_PIC, offsetof(struct ph_pic, data) + n); m.idx = (uint8_t)i; m.gen = gen; m.flags = flags; m.off = off; m.n = n; memcpy(m.data, d + off, n);
+        tx(&m, offsetof(struct ph_pic, data) + n); if (!(flags & PH_PIC_SYNC)) usleep(300);
     }
 }
 static void send_pics(uint32_t have) {     // the pictures the host doesn't have yet (a new registration: generation 0)
-    for (int i = 0; i < APP_NPICS; i++) if (!(have >> i & 1)) { g_pgen[i] = 0; g_presend[i] = 0; send_pic(i, 0); }
+    for (int i = 0; i < APP_NPICS; i++) if (APP_PICS[i].data && !(have >> i & 1) && !g_commit.gen[i]) { g_pgen[i] = 0; g_presend[i] = 0; send_pic(i, 0, 0); }
 }
 int phone_picture(int i, const void *bc7, uint32_t size) {
-    if (i < 0 || i >= APP_NPICS || (bc7 && size != APP_PICS[i].size)) return -1;
+    if (i < 0 || i >= APP_NPICS || !APP_PICS[i].data || (bc7 && size != APP_PICS[i].size)) return -1;
     if (bc7 ? (g_pdata[i] && !memcmp(g_pdata[i], bc7, size)) : !g_pdata[i]) return 0;   // already showing it
     if (bc7) { if (!g_pdata[i] && !(g_pdata[i] = malloc(size))) return -1; memcpy(g_pdata[i], bc7, size); } else { free(g_pdata[i]); g_pdata[i] = NULL; }
     g_pgen[i] = g_pgen[i] == 255 ? 1 : g_pgen[i] + 1; g_presend[i] = 3;   // sent now and twice more (UDP: the host keeps what it has)
     return 0;
 }
+int phone_frame(int i, const void *bc7, uint32_t size) {   // one frame of moving pictures: sent once, now (the newest wins)
+    if (i < 0 || i >= APP_NPICS || !bc7 || size != APP_PICS[i].size) return -1;
+    if (!g_reg) return 0;
+    int sync = g_sync >> i & 1, temp = !APP_PICS[i].data;
+    if (temp && (!sync || !(g_caps & PH_CAP_COMMIT_64K))) return -1;
+    if (!g_pdata[i] && !(g_pdata[i] = malloc(size))) return -1;
+    memcpy(g_pdata[i], bc7, size);   // what a new registration sends, and phone_picture() compares against
+    g_pgen[i] = g_pgen[i] == 255 ? 1 : g_pgen[i] + 1; g_presend[i] = 0;
+    if (sync) { g_commit.gen[i] = g_pgen[i]; g_frames = 1; }
+    send_pic(i, g_pgen[i], PH_PIC_LIVE | (sync ? PH_PIC_SYNC : 0) | (temp ? PH_PIC_TEMP : 0));
+    return 0;
+}
 static void pics_tick(double t) {          // phone_picture()'s new pixels out, a chunk run per picture at most every 0.4 s
     static double tl; if (!g_reg || t - tl < 0.4) return; tl = t;
-    for (int i = 0; i < APP_NPICS; i++) if (g_presend[i]) { g_presend[i]--; send_pic(i, g_pgen[i]); }
+    for (int i = 0; i < APP_NPICS; i++) if (g_presend[i]) { g_presend[i]--; send_pic(i, g_pgen[i], 0); }
 }
 static void send_values(int all) {
-    for (int i = 0; i < PHONE_INTS; i++) if (all || g_idirty[i]) {
+    if (g_sync) {
+        for (int i = 0; i < PHONE_INTS; i++) g_frames |= g_idirty[i];
+        if (all || g_frames) {
+            hdr(&g_commit.h, PH_COMMIT, sizeof g_commit); g_commit.seq++;
+            memcpy(g_commit.iv, g_iv, sizeof g_iv); tx(&g_commit, sizeof g_commit);
+            memset(g_idirty, 0, sizeof g_idirty); g_frames = 0;
+        }
+    } else for (int i = 0; i < PHONE_INTS; i++) if (all || g_idirty[i]) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = i; m.v = g_iv[i]; tx(&m, sizeof m); g_idirty[i] = 0; }
     if (g_hotkey >= 0 && (all || g_hdirty)) {
         struct ph_int m; memset(&m, 0, sizeof m); hdr(&m.h, PH_INT, sizeof m); m.i = PH_I_CARD_HOTKEY; m.v = g_hotkey; tx(&m, sizeof m); g_hdirty = 0; }
@@ -215,7 +249,6 @@ static void send_values(int all) {
         tx(&m, sizeof m); g_tdirty[i] = 0; }
 }
 static double g_acked;
-static int g_evs;   // events delivered since the last app_tick
 int sceUserServiceInitialize(void *); int sceSystemServiceLaunchWebBrowser(const char *uri, void *);
 int phone_open_url(const char *url) {
     static int init; if (!init) { init = 1; sceUserServiceInitialize(0); }
@@ -230,7 +263,7 @@ static void rx(void) {
         if (m.h.ver != PH_VER || m.h.token != g_token || strncmp(m.h.slug, APP_SLUG, sizeof m.h.slug)) continue;
         if (m.h.type == PH_ACK && n >= (ssize_t)PH_ACK_V3) {
             uint32_t caps = n >= (ssize_t)PH_ACK_V4 ? m.a.caps : 0;   // (an older host: none)
-            if (n >= (ssize_t)sizeof m.a) {   // the game's process (FruitBasket 0.2.0's hosts): a new one -> PHONE_EV_GAME
+            if (n >= (ssize_t)PH_ACK_V5) {   // the game's process (FruitBasket 0.2.0's hosts): a new one -> PHONE_EV_GAME
                 int was = g_game; g_game = m.a.game;
                 if (g_gameknown && g_game != was) { L("the game changed: process %d -> %d", was, g_game); app_event(PHONE_EV_GAME); g_evs++; }
                 g_gameknown = 1;
@@ -240,10 +273,11 @@ static void rx(void) {
                 phone_require(APP_REQ_HOST, !!(caps & PH_CAP_EXT));
                 if (!g_unmet && g_needs) { g_needs = 0; g_tdirty[0] = 1; L("the host has FruitBasket 0.2.0's limits"); screen_tick(phone_now()); continue; }   // (at once: re-registers with the app's screen)
             }
-            if (!g_reg) { L("registered with the host: app id %x", m.a.app_id); send_values(1); }
+            if (!g_reg) { L("registered with the host: app id %x", m.a.app_id); phone_sync_frames(0); send_values(1); }
             g_reg = 1; g_acked = phone_now();
             if (m.a.live != g_live) L("%s", m.a.live ? "live: on the phone" : "not live (no phone yet)");
             g_live = m.a.live; g_focused = m.a.focused;
+            if (n >= (ssize_t)sizeof m.a && (caps & PH_CAP_SHOWN)) shown_set(m.a.shown);
             if (!m.a.have_screen) send_screen();
             else if (!g_screen_ok) { g_screen_ok = 1; L("screen delivered"); }
             if (m.a.have_screen && m.a.pics != (uint32_t)((1ull << APP_NPICS) - 1)) send_pics(m.a.pics);
@@ -251,10 +285,11 @@ static void rx(void) {
             if (m.e.ev < 0xE0) note_repeat(m.e.ev);
             if (m.e.ev < APP_NEVENTS) { L("event %s", APP_EVENTS[m.e.ev]); links(m.e.ev); app_event(m.e.ev); g_evs++; }
             else if (PHONE_EV_IS_LEFT(m.e.ev) && (m.e.ev & 0x7f) < APP_NEVENTS) { L("event %s (left)", APP_EVENTS[m.e.ev & 0x7f]); app_event(m.e.ev); g_evs++; }
+            else if (m.e.ev == PH_EV_SHOWN || m.e.ev == PH_EV_HIDDEN) shown_set(m.e.ev == PH_EV_SHOWN);
             else if (m.e.ev >= 0xE0) { app_event(m.e.ev); g_evs++; }   // the host's: PHONE_EV_PAGE(n), PHONE_EV_CARD_*
         } else if (m.h.type == PH_RESET) {
             if (g_reg) L("host asked to register again");
-            g_reg = g_live = g_focused = g_screen_ok = 0;
+            g_reg = g_live = g_focused = g_screen_ok = 0; shown_set(0);
         }
     }
 }
@@ -276,8 +311,10 @@ int main(void) {
     app_init();
     double treg = 0, tping = 0, towner = 0, tvals = 0, ttick = 0;
     for (;;) {
-        // wait up to 100 ms, waking as soon as the host sends something (a button press: its reply goes out at once)
-        { fd_set rs; FD_ZERO(&rs); FD_SET(g_sock, &rs); struct timeval w = {0, PHONE_TICK_S < 0.09 ? (int)(PHONE_TICK_S * 1e6) : 100000}; select(g_sock + 1, &rs, NULL, NULL, &w); }
+        // wait until the next tick is due (at most 100 ms), waking as soon as the host sends something (a button press:
+        // its reply goes out at once); an early wake doesn't restart the wait, so ticks stay on time
+        { double due = ttick + PHONE_TICK_S - phone_now(); if (due < 0) due = 0; if (due > 0.1) due = 0.1;
+          fd_set rs; FD_ZERO(&rs); FD_SET(g_sock, &rs); struct timeval w = {0, (int)(due * 1e6)}; select(g_sock + 1, &rs, NULL, NULL, &w); }
         double t = phone_now();
         rx();
         if (t - ttick < PHONE_TICK_S && !g_evs) continue;   // woken early by something else than an event
@@ -286,13 +323,12 @@ int main(void) {
         if (phone_trigger("stop")) break;
         if (t - towner > 1) { towner = t; FILE *o = fopen(DIR "/owner", "r"); char b[32] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
             if (b[0] && strcmp(b, tok)) { L("---- superseded by a newer run (%s), exiting", b); if (g_f) fclose(g_f); return 0; } }
-        if (g_reg && t - g_acked > PH_TIMEOUT) { L("host silent: registering again"); g_reg = g_live = g_focused = g_screen_ok = 0; }
+        if (g_reg && t - g_acked > PH_TIMEOUT) { L("host silent: registering again"); g_reg = g_live = g_focused = g_screen_ok = 0; shown_set(0); }
         if (!g_reg) { if (t - treg > 1) { treg = t; send_reg(); } }
-        else {
-            if (t - tping > 1) { tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p); }
-            if (t - tvals > 5) { tvals = t; send_values(1); } else send_values(0);   // all again now and then (UDP)
-        }
-        app_tick(t); needs_tick(t); screen_tick(t); pics_tick(t);
+        else if (t - tping > 1) { tping = t; struct ph_hdr p; hdr(&p, PH_PING, sizeof p); tx(&p, sizeof p); }
+        app_tick(t);   // then its values go out in the same tick, not the next one
+        if (g_reg) { if (t - tvals > 5) { tvals = t; send_values(1); } else send_values(0); }   // all again now and then (UDP)
+        needs_tick(t); screen_tick(t); pics_tick(t);
     }
     struct ph_hdr b; hdr(&b, PH_BYE, sizeof b); tx(&b, sizeof b);
     L("---- %s stop", APP_NAME); if (g_f) fclose(g_f);

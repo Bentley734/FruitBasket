@@ -23,6 +23,8 @@ void app_event(int ev);          // a button posted one of the app's events (EV_
 enum { PHONE_EV_CARD_PREV = 0xF0, PHONE_EV_CARD_PLAYPAUSE, PHONE_EV_CARD_NEXT };   // (= PH_EV_CARD + 0..2)
 #define PHONE_EV_GAME 0xF8             // event: the game's process changed (closed, or a new one: phone_game_pid()) - drop
                                        // whatever you kept of the old one (addresses, page tables, your hooks' state)
+#define PHONE_EV_SHOWN  0xF4           // event: the app's screen came on the phone (phone_shown(); FruitBasket 0.2.4 hosts)
+#define PHONE_EV_HIDDEN 0xF5           // event: it went away (home screen, another app, the game's phone gone): stop live work
 #define PHONE_EV_PAGE(n) (0xE0 + (n))
 #define PHONE_EV_LEFT 0x80             // ev = PHONE_EV_LEFT | i: Left on an adjustable row (ui.adjustable) of event i;
 #define PHONE_EV_IS_LEFT(ev) ((ev) >= 0x80 && (ev) < 0xE0)   // Right / Cross give plain i   // event: page n (0 = the first screen) was put on screen (e.g. fill its list)
@@ -39,10 +41,18 @@ uint32_t phone_host_caps(void);            // the host's PH_CAP_* (proto.h): PH_
 int phone_open_url(const char *url);      // the PS5's web browser on url (the game keeps running behind it); 0: ok
 int phone_picture(int i, const void *bc7, uint32_t size);   // replace picture i (a layout.py slot: PIC_<NAME>) with these
                                            // pixels (BC7, its exact size); NULL = back to the built-in image. -1: bad size
+int phone_frame(int i, const void *bc7, uint32_t size);     // moving pictures: one frame for picture i, shown at once
+                                           // (up to 30 fps, no tearing; call it at your frame rate, only while shown).
+                                           // Older hosts (phone_host_caps() without PH_CAP_LIVE) paint about 2 a second
+void phone_sync_frames(uint32_t mask);     // call before phone_frame in app_tick: present these slots (bit i, up to 4
+                                           // of 16 KB each, 64 KB with PH_CAP_COMMIT_64K) with this tick's ints
+                                           // while shown. Older hosts ignore it. Slots with no built-in picture
+                                           // need PH_CAP_COMMIT_64K and accept only these synchronized frames.
 void phone_card_hotkey(int on);            // card app: 1 = Triangle on the home screen opens it (prompt: its name)
 void phone_card_show(int on);              // card app: 0 = its card is hidden from the home screen (default 1)
 int phone_live(void);                      // 1 while the host has the app and the game's phone is ready for it
 int phone_focused(void);                   // 1 while the app's grid entry has focus on the home screen
+int phone_shown(void);                     // 1 while the app's screen is on the phone, 0 not; -1: the host can't say (before 0.2.4)
 double phone_now(void);                    // seconds (wall clock, sub-second resolution)
 int phone_repeat(void);                    // in app_event(): how many times the same event (and direction) came just
                                            // before this one, each within PHONE_REPEAT_S (0.35 s): 0 = a fresh press,

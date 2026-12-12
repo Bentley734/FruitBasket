@@ -20,6 +20,8 @@ static double g_now;
 static double phone_now(void) { return g_now; }
 #define L(...) (printf(__VA_ARGS__), putchar('\n'))
 static int live(void) { return 1; }
+static uint64_t rq(uint64_t a) { (void)a; return 0; }
+static int txp(uint64_t p) { (void)p; return 0; }
 static void tex_probe(void) {}
 static int pic_shared(uint64_t key) { return key == 2; }
 static struct pic *pic_other(uint64_t key, const struct app *except) {
@@ -34,6 +36,11 @@ static int dw(uint64_t mem, const void *src, size_t n) {
     assert(mem == backing[active] && n == SIZE); writes++;
     if (write_failure) { memcpy(pixels[active], src, n / 2); return -1; }
     memcpy(pixels[active], src, n); return 0; }
+static int dw_pixels(uint64_t mem, const void *src, size_t n) { return dw(mem, src, n); }
+static int dr_pixels(uint64_t mem, void *dst, size_t n) { return dr(mem, dst, n); }
+static int w32(uint64_t a, uint32_t v) { (void)a; (void)v; return -1; }
+static int gm_get(int k, uint64_t *va, uint64_t *entry) { (void)k; (void)va; (void)entry; return -1; }
+static void gm_entry_lost(int k) { (void)k; }
 '''
 cases = r'''
 static struct pic *add(int slot, uint64_t key, uint8_t value) {

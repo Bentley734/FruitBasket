@@ -245,6 +245,9 @@ static int data_piece(uint64_t a, void *b, size_t n, void *context) {
 }
 static int dw(uint64_t a, const void *b, size_t n) { int w = 1; return fb_copy_bounded(a, (void *)b, n, data_piece, &w); }
 static int dr(uint64_t a, void *b, size_t n) { int w = 0; return fb_copy_bounded(a, b, n, data_piece, &w); }
+// a picture's pixels in one go (~8 ms for 64 KB; 4 KB pieces took ~40), pieces only if that fails
+static int dw_pixels(uint64_t a, const void *b, size_t n) { return kernel_proc_copyin(g_pid, (void *)b, (intptr_t)a, n) ? dw(a, b, n) : 0; }
+static int dr_pixels(uint64_t a, void *b, size_t n) { return kernel_proc_copyout(g_pid, (intptr_t)a, b, n) ? dr(a, b, n) : 0; }
 static uint32_t rdw(uint64_t a) { uint32_t v = 0; dr(a, &v, 4); return v; }
 static uint64_t rq(uint64_t a) { uint64_t v = 0; dr(a, &v, 8); return v; }
 static int w32(uint64_t a, uint32_t v) { return dw(a, &v, 4); }
@@ -348,6 +351,7 @@ static uint32_t session_new(void) { uint32_t v = (uint32_t)(phone_now() * 1000.0
 // ---- the app registry ----
 struct app {
     int used, ready;                       // ready: the whole screen file arrived
+    int shown;                             // its screen is on the phone (shown_tick: PH_EV_SHOWN / PH_EV_HIDDEN sent)
     char slug[24], name[48]; uint32_t token; struct sockaddr_in addr; double heard;
     char version[16];                      // (from 0.2.0 clients; else empty)
     uint8_t glyph, nev, card, card_art, card_hotkey, card_off; uint32_t ev[PH_MAXEV_ALL], id;   // nev: with the extension
@@ -356,9 +360,13 @@ struct app {
     uint64_t soff; uint64_t sbuf;          // where its screen is in the game's buffer (sbuf = that buffer)
     uint64_t full_buf;                     // the buffer its screen did not fit in (said once)
     int32_t iv[PH_INTS]; char tv[PH_TEXTS][PH_TEXTLEN];
+    struct ph_commit commit; double waiting;   // newest snapshot still awaiting its pictures
+    uint32_t flip, primed, at; double since, vdt; int published, forced;   // submitted, waiting for VDONE
     uint32_t build; int stale, tagged;   // tagged: PH_REG_TAGGED             // build: proto.h; stale: shows the build the game saw first this session
     uint8_t *own; uint32_t osize; int onp; uint32_t opoff[PH_MAXPAGES], opsz[PH_MAXPAGES];   // (stale: its own screen, back for the next game)
-    int npics; struct pic { uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre; char painted[65]; } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving
+    int npics; struct pic {
+        uint8_t sync, staged, accepted, *queued;   // staged for a commit, complete gen, last submitted gen, its pixels until VDONE
+        uint64_t key; uint32_t size, ngot; uint16_t w, h; uint8_t fmt, done, gen, clash, repaint, live, lnew; uint8_t *data, *got, *orig, *stage; uint64_t tex, mem, owned; uint16_t nre; double tre, tlive; char painted[65]; } pic[PH_MAXPICS];   // owned: the texture painted at mem; painted: sha256 of what the last good write put there; repaint: the last write failed   // nre, tre: repaints of this texture memory (pic_tick)   // stage: a new generation arriving   // live: moving pictures (phone_frame), lnew: a frame not shown yet
 };
 static struct app A[PH_MAXAPPS];
 static int g_sock = -1, g_active = -1, g_focus, g_gdirty = 1, g_card = -1;   // g_focus: 0, 1 custom app focused, 2 card app active
@@ -836,6 +844,13 @@ static void set_text(int i, const char *s) {
 }
 static void sync_reset(void) { memset(g_isent, 0, sizeof g_isent); memset(g_tsent, 0, sizeof g_tsent); g_vgen++; }   // (gen: the cave applies every slot again)
 static int applied(int i) { return g_isent[i] && g_vpid == g_pid && (int32_t)(rdw(VDONE) - g_vat[i]) >= 0; }   // slot i's value is in the game
+// input lag (DEV): a button press sent to an app -> its first value back -> that value written for the game. Summed
+// over 10 s in the loop log; "pass" is the gap between the two loop passes around the press (how late it was seen, at most)
+static double g_lev, g_lrx, g_passt, g_passprev, g_lag[6]; static unsigned g_nlag;
+static void lag_sent(void) { double n = phone_now(); if (g_lev && n - g_lev < 1) return; g_lev = n; g_lrx = 0;   // (no int reply in 1 s: measure the next one)
+    double gp = g_passt - g_passprev; g_lag[4] += gp; if (gp > g_lag[5]) g_lag[5] = gp; }
+static void lag_rx(void) { if (!g_lev || g_lrx) return; g_lrx = phone_now(); double d = g_lrx - g_lev; g_lag[0] += d; if (d > g_lag[1]) g_lag[1] = d; }
+static void lag_pub(void) { if (!g_lrx) return; double d = phone_now() - g_lrx; g_lag[2] += d; if (d > g_lag[3]) g_lag[3] = d; g_nlag++; g_lev = g_lrx = 0; }
 static void values_sync(void) {
     if (!live()) return;
     // the latest of every value at VDATA (one write: VS1, the data, VS2); the cave applies what changed on its next
@@ -846,7 +861,7 @@ static void values_sync(void) {
     if (pend || mask != g_vmask) {
         uint32_t d[2 + NV], s = g_vseq + 1; d[0] = mask; d[1] = g_vgen; for (int i = 0; i < NV; i++) d[2 + i] = (uint32_t)g_iv[i];
         if (!w32(VS1, s) && !dw(VDATA, d, sizeof d) && !w32(VS2, s)) {
-            g_vseq = s; g_vmask = mask; for (int i = 0; i < NV; i++) if (mask >> i & 1 && !g_isent[i]) { g_isent[i] = 1; g_vat[i] = s; } }
+            g_vseq = s; g_vmask = mask; for (int i = 0; i < NV; i++) if (mask >> i & 1 && !g_isent[i]) { g_isent[i] = 1; g_vat[i] = s; } lag_pub(); }
     }
     if (!g_gbusy && !rdw(TREQ)) {           // up to 4 short texts per request (4 TXT buffers of 0x80); a long one goes
         uint32_t dst[4] = {0}; int n = 0, idx[4];   // alone, across all 4 (they are contiguous: the cave reads to the NUL)
@@ -1011,8 +1026,8 @@ static void wk_poll(uint32_t *seen) {
 static void reply(struct app *a, const struct sockaddr_in *to, int type, const char *slug, uint32_t token) {
     struct ph_ack m; memset(&m, 0, sizeof m);
     m.h.type = type; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = token; strncpy(m.h.slug, slug, sizeof m.h.slug - 1);
-    m.caps = PH_CAP_EXT; m.game = g_pid > 0 ? g_pid : 0;
-    if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); }
+    m.caps = PH_CAP_EXT | PH_CAP_SHOWN | PH_CAP_LIVE | PH_CAP_COMMIT | PH_CAP_COMMIT_64K; m.game = g_pid > 0 ? g_pid : 0;
+    if (a) { m.app_id = a->id; m.have_screen = a->ready; for (int i = 0; i < a->npics; i++) if (a->pic[i].done) m.pics |= 1u << i; m.live = live() && gobj_of(a->id) != NULL; m.focused = g_focus == 1 && g_active == (int)(a - A); m.shown = (uint8_t)a->shown; }
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
 // ---- pictures: an app's images painted into borrowed game textures (phonekit/picture.py) ----
@@ -1083,7 +1098,7 @@ static int tex_taken(uint64_t tex, const struct pic *self) {   // painted (or cl
 // (another image, a reload) - restoring then would overwrite the game's own pixels. (Bentley734, PR #4)
 static int pic_paint(struct pic *p, uint64_t mem) {
     p->painted[0] = 0;
-    int rc = dw(mem, p->data, p->size);
+    int rc = dw_pixels(mem, p->data, p->size);
     p->repaint = rc != 0;
     if (!rc) { struct sha256 h; sha256_init(&h); sha256_update(&h, p->data, p->size); sha256_hex(&h, p->painted); }
     return rc;
@@ -1100,11 +1115,98 @@ static int pic_restore_matches(const struct pic *p) {
     sha256_hex(&h, cur);
     return !strcmp(cur, p->painted) && tex_find(p) == p->owned && tex_check(p->owned, p, &mem) && mem == p->mem;
 }
+// ---- moving pictures (phone_frame, PH_PIC_LIVE) ----
+// The GPU doesn't read a texture's pixel pointer (+0x18): the renderer copies a 32-byte record (T#) the texture points
+// to from +0x78 at every draw, whose first word is the pixel address >> 8. Writing a frame into the memory on screen
+// tears. So each of up to four moving pictures gets a ring of 3 buffers in GPU memory of our own (gm_get: 512 KB the game
+// allocates for us once per run) and a record of our own (one entry of the game's record pool, the same shape as the
+// texture's but pointing at our buffers): the texture is pointed at our record (one 4-byte write), each frame goes into
+// the buffer shown two frames ago, then our record is pointed at it (30 fps, no tearing; the game's record and pixels
+// are never touched while it runs). Others, or without our memory, are plainly overwritten.
+#define LIVE_NB 3
+#define LIVE_MAX 4                     // moving pictures shown this way at once (each its own record and buffers)
+#define LIVE_IDLE 1.0                  // no frame for this long: the moving picture stops (its last frame stays)
+#define GM_SLOTS 8                     // our 512 KB in 64 KB slots: a ring takes ceil(3 x its size / 64 KB) of them
+static int gm_get(int k, uint64_t *va, uint64_t *entry);   // (below: our GPU memory and record k)
+static void gm_entry_lost(int k);
+struct ring { struct pic *p; uint64_t tex, orig, entry, buf[LIVE_NB]; uint32_t word[LIVE_NB]; int cur, nf, slot, nslots; double tlast, tw; };
+static struct ring g_lv[LIVE_MAX];
+static double g_lvfail;                // the last live_start that failed (tried again after 5 s)
+static struct ring *live_ring(const struct pic *p) { for (int k = 0; p && k < LIVE_MAX; k++) if (g_lv[k].p == p) return &g_lv[k]; return NULL; }
+static int live_owns(const struct pic *p) { return live_ring(p) != NULL; }
+static void live_forget(void) { memset(g_lv, 0, sizeof g_lv); }   // a new game: nothing of the last one to put back
+static int live_ours(const struct ring *r) {   // the texture still on our record, our record on one of our buffers?
+    uint32_t v = 0;
+    if (rq(r->tex + 0x78) != r->entry || dr(r->entry, &v, 4)) return 0;
+    for (int j = 0; j < LIVE_NB; j++) if (v == r->word[j]) return 1;
+    return 0;
+}
+static void live_end(struct ring *r, const char *why) {   // the texture back on its own record, with the last frame in its own pixels
+    struct pic *p = r->p; if (!p) return;
+    uint64_t mem = 0; int onus = g_pid > 0 && rq(r->tex + 0x78) == r->entry, ours = onus && live_ours(r);
+    if (onus) {
+        uint8_t e[32];
+        if (!ours) { if (!dr(r->entry, e, 32)) dw(r->orig, e, 32); }   // the game re-levelled it through our record: that's its record now
+        else if (tex_check(r->tex, p, &mem) && mem == p->mem) pic_paint(p, mem);   // (shown from our buffers meanwhile: no tearing)
+        w32(r->tex + 0x78, (uint32_t)r->orig);
+    } else if (g_pid > 0) gm_entry_lost((int)(r - g_lv));   // the game rebuilt the texture: its destructor may have freed our record
+    L("moving picture %d stopped (%s): %d frames%s", (int)(r - g_lv), why, r->nf, onus ? "" : ", the game had rebuilt its texture");
+    memset(r, 0, sizeof *r);
+}
+static void live_end_all(const char *why) { for (int k = 0; k < LIVE_MAX; k++) if (g_lv[k].p) live_end(&g_lv[k], why); }
+static struct ring *live_start(struct pic *p) {   // p gets a ring: NULL = none free, or it can't
+    struct ring *r = NULL; uint64_t mem = 0, tex = p->tex, va = 0, entry = 0; uint32_t d[8];
+    for (int k = 0; k < LIVE_MAX && !r; k++) if (!g_lv[k].p) r = &g_lv[k];
+    if (!r || !tex || !p->mem || p->size > 0x10000 || (p->size & 0xFF) || !tex_check(tex, p, &mem) || mem != p->mem) return NULL;
+    int need = (int)((LIVE_NB * p->size + 0xFFFF) / 0x10000), slot = -1;   // free 64 KB slots in a row
+    for (int s0 = 0; s0 + need <= GM_SLOTS && slot < 0; s0++) {
+        int ok = 1; for (int k = 0; k < LIVE_MAX && ok; k++) if (g_lv[k].p && s0 < g_lv[k].slot + g_lv[k].nslots && g_lv[k].slot < s0 + need) ok = 0;
+        if (ok) slot = s0; }
+    if (slot < 0) return NULL;
+    uint64_t orig = rq(tex + 0x78);
+    if (!txp(orig) || dr(orig, d, 32) || d[0] != (uint32_t)(mem >> 8) || (d[1] & 0xFF) != (uint32_t)(mem >> 40)) { L("moving picture: texture %lx has no record we know: plain overwrite", (unsigned long)tex); return NULL; }
+    int k = (int)(r - g_lv);
+    if (gm_get(k, &va, &entry)) return NULL;
+    if (entry >> 32 != orig >> 32) { L("moving picture: our record %lx is too far from the texture's %lx: plain overwrite", (unsigned long)entry, (unsigned long)orig); return NULL; }
+    memset(r, 0, sizeof *r); r->tex = tex; r->orig = orig; r->entry = entry; r->slot = slot; r->nslots = need;
+    for (int j = 0; j < LIVE_NB; j++) { r->buf[j] = va + (uint64_t)slot * 0x10000 + (uint64_t)j * p->size; r->word[j] = (uint32_t)(r->buf[j] >> 8); }
+    uint32_t mine[8]; memcpy(mine, d, 32); mine[0] = r->word[0]; mine[1] = (d[1] & ~0xFFu) | (uint32_t)(va >> 40);
+    if (dw_pixels(r->buf[0], p->data, p->size) || dw(entry, mine, 32) || w32(tex + 0x78, (uint32_t)entry)) {
+        if (rq(tex + 0x78) == entry) w32(tex + 0x78, (uint32_t)orig);
+        L("moving picture: setting up our record failed: plain overwrite"); memset(r, 0, sizeof *r); return NULL; }
+    r->p = p;
+    L("moving picture %d: texture %lx on our record %lx (its own %lx), buffers at %lx (slots %d..%d)", k, (unsigned long)tex, (unsigned long)entry,
+      (unsigned long)orig, (unsigned long)r->buf[0], slot, slot + need - 1);
+    return r;
+}
+static void live_frame(struct ring *r, double t) {   // the ring's picture: its new frame into the buffer shown two frames ago, then flipped to
+    struct pic *p = r->p;
+    if (!p->live) { live_end(r, "a still picture came"); return; }
+    if (t - r->tlast > LIVE_IDLE && !p->lnew) { live_end(r, "no new frames"); p->live = 0; return; }
+    if (!p->lnew || t - r->tw < 1 / 31.0) return;
+    if (!live_ours(r)) { live_end(r, "its texture changed"); p->live = 0; p->mem = 0; return; }   // the game rebuilt it: painted again from scratch
+    int nx = (r->cur + 1) % LIVE_NB;
+    if (dw_pixels(r->buf[nx], p->data, p->size) || dw(r->entry, &r->word[nx], 4)) { live_end(r, "a write failed"); return; }
+    r->cur = nx; r->nf++; r->tlast = r->tw = t; p->lnew = 0;
+}
+static void live_tick(double t) {
+    for (int k = 0; k < LIVE_MAX; k++) if (g_lv[k].p) live_frame(&g_lv[k], t);
+    for (int k = 0; k < PH_MAXAPPS; k++) for (int i = 0; A[k].used && i < A[k].npics; i++) {
+        struct pic *p = &A[k].pic[i]; uint64_t mem = 0; struct ring *r;
+        if (!p->live || !p->lnew || !p->done || live_owns(p)) continue;
+        if (t - g_lvfail > 5) { if ((r = live_start(p))) { r->tlast = t; live_frame(r, t); continue; } g_lvfail = t; }
+        // plain overwrite: the texture we already paint, at most 30 times a second each
+        if (!p->tex || !p->mem || !tex_check(p->tex, p, &mem) || mem != p->mem) { p->lnew = 0; p->mem = 0; continue; }   // pic_tick paints it
+        if (t - p->tlive < 1 / 31.0) continue;
+        p->tlive = t; pic_paint(p, mem); p->lnew = 0;
+        static int n; if (++n % 300 == 1) L("moving picture %d of %s: plain overwrite (%d frames)", i, A[k].slug, n);
+    }
+}
 #define REPAINT_S 5.0
 #define REPAINT_MAX 6
 static void pic_tick(int k, int i) {        // one picture: find its texture, paint it, keep it painted
     struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
-    if (!p->done) return;
+    if (!p->done || live_owns(p)) return;   // moving: live_tick keeps it
     if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = tex_find(p); if (!p->tex || !tex_check(p->tex, p, &mem)) { p->tex = 0; return; } }
     if (!pic_shared(p->key) && tex_taken(p->tex, p)) {   // another name resolving to a texture an app already paints (the game's fallback for a missing one)
         if (!p->clash) { p->clash = 1; L("picture %d of %s: texture %lx (key %016lx) already painted by another picture: skipped", i, A[k].slug, (unsigned long)p->tex, (unsigned long)p->key); }
@@ -1164,7 +1266,9 @@ static void pics_tick(double t) {          // every 0.5 s a pass over every pict
     cur = -1;
 }
 static void pics_release(struct app *a) {  // the textures' own pixels back
+    for (int k = 0; k < LIVE_MAX; k++) if (g_lv[k].p >= a->pic && g_lv[k].p < a->pic + PH_MAXPICS) live_end(&g_lv[k], "the app went away");
     for (int i = 0; i < a->npics; i++) { struct pic *p = &a->pic[i];
+        free(p->queued);
         struct pic *o = pic_other(p->key, a);
         if (o) { if (!o->orig) { o->orig = p->orig; p->orig = NULL; } free(p->data); free(p->got); free(p->orig); free(p->stage); continue; }   // another app's picture takes the texture next
         if (g_pid > 0 && p->orig && p->owned && p->mem) {
@@ -1267,19 +1371,34 @@ static void app_drop(int k, const char *why) {
 }
 static void vpage_set(int n, const char *why);
 static struct app *app_find(const char *slug) { for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used && !strncmp(A[k].slug, slug, 24)) return &A[k]; return NULL; }
+// phone_picture()'s generations run 1..255 and wrap to 1; 0 is the registered image, older than any of them.
+// Newer: up to half the ring ahead, so pieces still in flight from a few generations back never win
+static int pic_gen_newer(uint8_t g, uint8_t cur) {
+    if (!g) return 0;
+    if (!cur) return 1;
+    unsigned d = ((unsigned)g + 255 - cur) % 255;
+    return d && d < 128;
+}
 static void pic_chunk(struct app *a, const struct ph_pic *mp, ssize_t n) {   // a piece of one of the app's pictures
     if (n >= (ssize_t)offsetof(struct ph_pic, data) && mp->idx < a->npics && ph_pic_chunk_valid(mp, (size_t)n, a->pic[mp->idx].size)) {
                 struct pic *p = &a->pic[mp->idx]; uint32_t nch = (p->size + PH_CHUNK - 1) / PH_CHUNK;
+                int sync = mp->flags & (PH_PIC_SYNC | PH_PIC_TEMP);
+                if (sync == PH_PIC_TEMP) return;
+                if (sync && (!(mp->flags & PH_PIC_LIVE) || !mp->gen || p->size > PH_SYNC_SIZE || !a->shown)) return;
                 if (mp->gen != p->gen) {    // new pixels (phone_picture): into a staging copy, the old ones stay painted meanwhile
-                    p->gen = mp->gen; memset(p->got, 0, nch); p->ngot = 0;
-                    if (p->done && !p->stage) p->stage = malloc(p->size);
+                    if (!pic_gen_newer(mp->gen, p->gen)) return;   // a late piece of an older one (UDP, or its resends): dropped
+                    p->gen = mp->gen; p->sync = sync; p->staged = 0; memset(p->got, 0, nch); p->ngot = 0;
+                    if ((p->done || sync) && !p->stage) p->stage = malloc(p->size);
                 }
-                uint8_t *dst = p->done ? p->stage : p->data;
+                if (sync != p->sync) return;
+                uint8_t *dst = p->done || sync ? p->stage : p->data;
                 if (dst && p->ngot < nch) {
                     memcpy(dst + mp->off, mp->data, mp->n);
                     if (!p->got[mp->off / PH_CHUNK]) { p->got[mp->off / PH_CHUNK] = 1; p->ngot++; }
-                    if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
-                    else if (p->ngot == nch) { memcpy(p->data, p->stage, p->size); free(p->stage); p->stage = NULL; p->mem = 0; }   // painted on the next tick
+                    if (p->ngot == nch && sync) p->staged = mp->gen;   // keep even the first frame out of pic_tick
+                    else if (p->ngot == nch && !p->done) { p->done = 1; L("app %s: picture %d complete (%u bytes)", a->slug, mp->idx, p->size); }
+                    else if (p->ngot == nch) { uint8_t *t = p->data; p->data = p->stage; p->stage = t;
+                        p->live = mp->flags & PH_PIC_LIVE; if (p->live) p->lnew = 1; else p->mem = 0; }   // live: live_tick; else painted on the next tick
                 } }
 }
 // ---- code space for payloads (fbcode.h, PH_CODE): blocks of the free end of a game module's code ----
@@ -1373,15 +1492,15 @@ static uint64_t dp_heap(void) {   // operator new(DP_SIZE) on a script thread: 0
     if (cp_alloc("fb.newthunk", sizeof th, 0, &at)) { L("data space: no code space for the thunk"); return 0; }
     if (dr(at, cur, sizeof cur)) return 0;
     if (memcmp(cur, th, sizeof th)) { if (cur[0] != 0x0f || cur[1] != 0x0b || prw(at, (void *)th, sizeof th, 1)) { L("data space: the thunk's block isn't ours"); return 0; } }
-    uint32_t b0 = rdw(CTL + 0xe74), req = rdw(CTL + 0xe40); usleep(100000);
-    if (rdw(CTL + 0xe74) == b0) { L("data space: the always-on hook isn't running (no native calls with the phone closed)"); return 0; }
+    uint32_t b0 = rdw(CTL + FB_NC_BEAT), req = rdw(CTL + FB_NC_REQ); usleep(100000);
+    if (rdw(CTL + FB_NC_BEAT) == b0) { L("data space: the always-on hook isn't running (no native calls with the phone closed)"); return 0; }
     if (req != 0 && req != 3) { L("data space: a native call is running (%u): later", req); return 0; }
-    uint32_t sid = rdw(CTL + 0xe68);
-    if (w64(CTL + 0x650, DP_SIZE) || w32(CTL + 0xe44, 1) || w64(CTL + 0xe48, at) || w64(CTL + 0xe50, 0) || w32(CTL + 0xe68, 0) || w32(CTL + 0xe70, 0) || w32(CTL + 0xe40, 4)) return 0;
-    for (int i = 0; i < 200 && rdw(CTL + 0xe40) != 3; i++) usleep(5000);
-    int done = rdw(CTL + 0xe40) == 3; if (done) ret = rq(CTL + 0xe50);
-    if (!done && rdw(CTL + 0xe40) == 4) w32(CTL + 0xe40, 0);   // (not taken in 1 s: withdrawn)
-    w32(CTL + 0xe68, sid); if (done) w32(CTL + 0xe40, 0);
+    uint32_t sid = rdw(CTL + FB_NC_SID);
+    if (w64(CTL + FB_NC_ARGS, DP_SIZE) || w32(CTL + FB_NC_ARGC, 1) || w64(CTL + FB_NC_FN, at) || w64(CTL + FB_NC_RET, 0) || w32(CTL + FB_NC_SID, 0) || w32(CTL + FB_NC_VIA, 0) || w32(CTL + FB_NC_REQ, 4)) return 0;
+    for (int i = 0; i < 200 && rdw(CTL + FB_NC_REQ) != 3; i++) usleep(5000);
+    int done = rdw(CTL + FB_NC_REQ) == 3; if (done) ret = rq(CTL + FB_NC_RET);
+    if (!done && rdw(CTL + FB_NC_REQ) == 4) w32(CTL + FB_NC_REQ, 0);   // (not taken in 1 s: withdrawn)
+    w32(CTL + FB_NC_SID, sid); if (done) w32(CTL + FB_NC_REQ, 0);
     L("data space: the game's heap gave %#lx (%u bytes)%s", (unsigned long)ret, DP_SIZE, done ? "" : ": no answer");
     return done ? ret : 0;
 }
@@ -1398,6 +1517,115 @@ static int dp_alloc(const char *tag, uint32_t len, uint64_t *out) {
     static uint8_t z[DP_SIZE]; if (dw(a, z, len)) return PH_CODE_NOPOOL;   // (zeroed: operator new's memory isn't)
     snprintf(g_dp[g_dpn].tag, sizeof g_dp[g_dpn].tag, "%s", tag); g_dp[g_dpn].at = a; g_dp[g_dpn].len = len; g_dpn++;
     cp_save(); L("data space: %u bytes at %#lx for %s", len, (unsigned long)a, tag); *out = a; return PH_CODE_OK;
+}
+// ---- GPU memory of our own (moving pictures, live_start) ----
+// Once per game process, on a script thread (NCREQ 4) through two thunks in our code space: 512 KB of the game's direct
+// memory, the type its textures use (12, CPU + GPU read/write: 0xf3), mapped anywhere (8 buffers of 64 KB, never freed:
+// the game's run), and one entry of the game's texture record pool (0xE7BEC30), taken under the pool's own lock as the
+// game does (0x1082613). Kept in phoned/gpumem for the game process, so a newer phoned takes them over.
+#define GM_SIZE 0x80000
+#define GMF PDIR "/gpumem"
+static struct { int pid; uint64_t va, entry[LIVE_MAX]; } g_gm;   // entry k: ring k's record
+static const uint8_t GM_ALLOC[] = {   // a[0] len, a[1] align, a[2] type, a[3] prot, a[4] near -> a[5] phys, a[6] va, a[7] alloc rc, a[8] map rc
+    0x53,0x41,0x54,0x41,0x55,0x48,0x89,0xfb,0x4c,0x8b,0x27,0xb8,0x00,0x6a,0x36,0x09,0xff,0xd0,0x31,0xff,0x48,0x89,0xc6,0x49,0x8b,0x14,0x24,
+    0x49,0x8b,0x4c,0x24,0x08,0x45,0x8b,0x44,0x24,0x10,0x4d,0x8d,0x4c,0x24,0x28,0xb8,0xf0,0x69,0x36,0x09,0xff,0xd0,0x49,0x89,0x44,0x24,0x38,
+    0x85,0xc0,0x75,0x44,0x49,0x8b,0x44,0x24,0x20,0x49,0x89,0x44,0x24,0x30,0x49,0x8d,0x7c,0x24,0x30,0x49,0x8b,0x34,0x24,0x41,0x8b,0x54,0x24,
+    0x18,0x31,0xc9,0x4d,0x8b,0x44,0x24,0x28,0x4d,0x8b,0x4c,0x24,0x08,0xb8,0x10,0x6a,0x36,0x09,0xff,0xd0,0x49,0x89,0x44,0x24,0x40,0x85,0xc0,
+    0x74,0x10,0x49,0x8b,0x7c,0x24,0x28,0x49,0x8b,0x34,0x24,0xb8,0xb0,0x69,0x36,0x09,0xff,0xd0,0x48,0x8b,0x43,0x08,0x49,0x8b,0x4c,0x24,0x30,
+    0x48,0x89,0x08,0x41,0x5d,0x41,0x5c,0x5b,0xc3};
+static const uint8_t GM_ENTRY[] = {   // -> one zeroed pool entry (0: the pool is full)
+    0x53,0x41,0x54,0x41,0x55,0x48,0x89,0xfb,0x45,0x31,0xe4,0xbf,0x60,0xec,0x7b,0x0e,0xb8,0x50,0x10,0x40,0x00,0xff,0xd0,0x8b,0x04,0x25,0x50,
+    0xec,0x7b,0x0e,0x8b,0x0c,0x25,0x44,0xec,0x7b,0x0e,0x39,0xc8,0x73,0x62,0x4c,0x8b,0x04,0x25,0x30,0xec,0x7b,0x0e,0x44,0x8b,0x0c,0x25,0x40,
+    0xec,0x7b,0x0e,0x4d,0x89,0xca,0x4c,0x0f,0xaf,0xd1,0x4d,0x01,0xc2,0x41,0x8b,0x14,0x82,0x89,0x14,0x25,0x50,0xec,0x7b,0x0e,0x8b,0x14,0x25,
+    0x48,0xec,0x7b,0x0e,0xff,0xc2,0x89,0x14,0x25,0x48,0xec,0x7b,0x0e,0x3b,0x14,0x25,0x4c,0xec,0x7b,0x0e,0x76,0x07,0x89,0x14,0x25,0x4c,0xec,
+    0x7b,0x0e,0x49,0x0f,0xaf,0xc1,0x4d,0x8d,0x24,0x00,0x31,0xd2,0x49,0x89,0x14,0x24,0x49,0x89,0x54,0x24,0x08,0x49,0x89,0x54,0x24,0x10,0x49,
+    0x89,0x54,0x24,0x18,0xbf,0x60,0xec,0x7b,0x0e,0xb8,0x00,0x10,0x40,0x00,0xff,0xd0,0x48,0x8b,0x43,0x08,0x4c,0x89,0x20,0x41,0x5d,0x41,0x5c,
+    0x5b,0xc3};
+static uint64_t gm_thunk(const char *tag, const uint8_t *th, uint32_t n) {   // the thunk in our code space (written once)
+    uint64_t at = 0; uint8_t cur[256];
+    if (n > sizeof cur || cp_alloc(tag, n, 0, &at)) { L("gpu memory: no code space for %s", tag); return 0; }
+    if (dr(at, cur, n)) return 0;
+    if (memcmp(cur, th, n)) { if (cur[0] != 0x0f || cur[1] != 0x0b || prw(at, (void *)th, n, 1)) { L("gpu memory: %s's block isn't ours", tag); return 0; } }
+    return at;
+}
+// Cold rings for committed frames: start the same allocation, but poll it on subsequent host passes. While
+// it runs those frames use the checked plain overwrite. Ordinary phone_frame keeps its original startup path.
+static struct { uint64_t fn; uint32_t sid; double since, retry; int slot; } g_warm;
+static int nc4(uint64_t fn, uint64_t *args, uint64_t *ret, const char *what, int async) {
+    uint32_t sid;
+    if (g_warm.fn) {
+        if (!async) return -1;
+        if (rq(CTL + FB_NC_FN) != fn) { g_warm.fn = 0; return -1; }
+        if (rdw(CTL + FB_NC_REQ) != 3 && phone_now() - g_warm.since < 1) return 1;
+        sid = g_warm.sid; g_warm.fn = 0;
+    } else {
+        uint32_t b0 = rdw(CTL + FB_NC_BEAT), req = rdw(CTL + FB_NC_REQ);
+        if (!async) {
+            usleep(100000);
+            if (rdw(CTL + FB_NC_BEAT) == b0) { L("gpu memory: the always-on hook isn't running"); return -1; }
+        } else if (!g_nt || !(g_hmask >> H_PP & 1)) return -1;
+        if (req != 0 && req != 3) { L("gpu memory: a native call is running (%u): later", req); return -1; }
+        sid = rdw(CTL + FB_NC_SID);
+        if (dw(CTL + FB_NC_ARGS, args, 16 * 8) || w32(CTL + FB_NC_ARGC, 1) || w64(CTL + FB_NC_FN, fn) || w64(CTL + FB_NC_RET, 0) || w32(CTL + FB_NC_SID, 0) || w32(CTL + FB_NC_VIA, 0) || w32(CTL + FB_NC_REQ, 4)) return -1;
+        if (async) { g_warm.fn = fn; g_warm.sid = sid; g_warm.since = phone_now(); return 1; }
+        for (int i = 0; i < 200 && rdw(CTL + FB_NC_REQ) != 3; i++) usleep(5000);
+    }
+    int done = rdw(CTL + FB_NC_REQ) == 3; *ret = done ? rq(CTL + FB_NC_RET) : 0;
+    if (done) dr(CTL + FB_NC_ARGS, args, 16 * 8);
+    if (!done && rdw(CTL + FB_NC_REQ) == 4) w32(CTL + FB_NC_REQ, 0);   // (not taken in 1 s: withdrawn)
+    w32(CTL + FB_NC_SID, sid); if (done) w32(CTL + FB_NC_REQ, 0);
+    if (!done) L("gpu memory: %s: no answer", what);
+    return done ? 0 : -1;
+}
+static void gm_save(void) {   // "pid va entry0 entry1 ..."
+    char b[160]; int n = snprintf(b, sizeof b, "%d %lx", g_gm.pid, (unsigned long)g_gm.va);
+    for (int k = 0; k < LIVE_MAX; k++) n += snprintf(b + n, sizeof b - n, " %lx", (unsigned long)g_gm.entry[k]);
+    b[n++] = '\n'; fb_put(GMF, b, (size_t)n);
+}
+static void gm_entry_lost(int k) { if (g_gm.entry[k]) { L("gpu memory: record %lx given up (the game rebuilt the texture)", (unsigned long)g_gm.entry[k]); g_gm.entry[k] = 0; gm_save(); } }
+static int gm_prepare(int k, int async) {   // our 512 KB and record k, for this game process: 0 ready, 1 in progress
+    if (g_pid <= 0 || !g_cr3) return -1;
+    if (g_gm.pid != (int)g_pid) {
+        memset(&g_gm, 0, sizeof g_gm); g_gm.pid = (int)g_pid;
+        char *b = fb_slurp(GMF, 256, NULL); int pid = -1; unsigned long x = 0, y[LIVE_MAX] = {0};
+        if (b && sscanf(b, "%d %lx %lx %lx %lx %lx", &pid, &x, &y[0], &y[1], &y[2], &y[3]) >= 2 && pid == (int)g_pid) {
+            g_gm.va = x; for (int j = 0; j < LIVE_MAX; j++) g_gm.entry[j] = y[j];
+            L("gpu memory: %lx and records %lx %lx %lx %lx from before", x, y[0], y[1], y[2], y[3]); }
+        free(b);
+    }
+    if (!cp_session()) return -1;
+    uint64_t a[16], ret = 0; int rc;
+    if (!g_gm.va) {
+        uint64_t fn = g_warm.fn ? g_warm.fn : gm_thunk("fb.gpumem", GM_ALLOC, sizeof GM_ALLOC); if (!fn) return -1;
+        memset(a, 0, sizeof a); a[0] = GM_SIZE; a[1] = 0x10000; a[2] = 12; a[3] = 0xf3;
+        if ((rc = nc4(fn, a, &ret, "allocating", async))) return rc;
+        L("gpu memory: %u KB: alloc rc %#x, map rc %#x, at %lx", GM_SIZE >> 10, (unsigned)a[7], (unsigned)a[8], (unsigned long)a[6]);
+        if ((int)a[7] || (int)a[8] || !a[6] || (a[6] & 0xFFFF)) return -1;
+        g_gm.va = a[6]; gm_save();
+    }
+    if (!g_gm.entry[k]) {
+        uint64_t fn = g_warm.fn ? g_warm.fn : gm_thunk("fb.gpurec", GM_ENTRY, sizeof GM_ENTRY); if (!fn) return -1;
+        memset(a, 0, sizeof a);
+        if ((rc = nc4(fn, a, &ret, "taking a record", async))) return rc;
+        if (!txp(ret)) { L("gpu memory: no record (%lx)", (unsigned long)ret); return -1; }
+        g_gm.entry[k] = ret; gm_save(); L("gpu memory: record %d at %lx", k, (unsigned long)ret);
+    }
+    return 0;
+}
+static int gm_get(int k, uint64_t *va, uint64_t *entry) {
+    if (gm_prepare(k, 0)) return -1;
+    *va = g_gm.va; *entry = g_gm.entry[k]; return 0;
+}
+static struct ring *commit_ring(struct pic *p, double t) {
+    if (g_warm.fn || t < g_warm.retry) return NULL;
+    int k = 0; while (k < LIVE_MAX && g_lv[k].p) k++;
+    if (k == LIVE_MAX) return NULL;
+    g_warm.slot = k;
+    int rc = gm_prepare(k, 1);
+    if (rc > 0) return NULL;
+    struct ring *r = rc ? NULL : live_start(p);   // now cached: live_start won't wait for an allocation
+    if (!r) g_warm.retry = t + 5;
+    return r;
 }
 // CODEW (fbcode.h fb_code_write): an app's bytes into its block, written by phoned - the only one that knows the game
 // process of the moment (its page tables: g_cr3, found again for each game). Apps never write game code themselves.
@@ -1501,8 +1729,92 @@ static void cp_request(const struct ph_code *q, ssize_t qn, const struct sockadd
     m.h.type = PH_CODEACK; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = q->h.token; memcpy(m.h.slug, q->h.slug, sizeof m.h.slug); memcpy(m.tag, tag, sizeof tag);
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)to, sizeof *to);
 }
+// A tick can arrive before its last chunk. Replace a waiting tick with a newer snapshot, but never extend
+// the deadline. Once submitted, keep its pixels separate from both the displayed and the incoming generation.
+#define COMMIT_WAIT 0.050
+static unsigned g_commits, g_together, g_late, g_forced;
+static void commit_receive(struct app *a, const struct ph_commit *c, double t) {
+    if (!a->shown || (a->commit.h.type && (int32_t)(c->seq - a->commit.seq) <= 0)) return;
+    int count = 0;
+    for (int i = 0; i < PH_MAXPICS; i++) if (c->gen[i] &&
+        (i >= a->npics || a->pic[i].size > PH_SYNC_SIZE || ++count > PH_SYNC_MAX)) return;
+    a->commit = *c; if (!a->waiting) a->waiting = t;
+    lag_rx();
+}
+static void commit_submit(struct app *a, double t) {
+    if (!a->waiting || a->flip || !a->shown) return;
+    uint32_t ready = 0; int missing = 0;
+    for (int i = 0; i < a->npics; i++) {
+        struct pic *p = &a->pic[i]; uint8_t gen = a->commit.gen[i];
+        if (!gen || gen == p->accepted) continue;
+        if (gen == p->staged) ready |= 1u << i;
+        else missing = 1;
+    }
+    if (missing && t - a->waiting < COMMIT_WAIT) return;
+    a->since = a->waiting; a->waiting = 0;
+    a->flip = ready; a->primed = 0; a->published = 0; a->forced = missing;
+    for (int i = 0; i < a->npics; i++) {
+        struct pic *p = &a->pic[i];
+        if (a->commit.gen[i]) p->accepted = a->commit.gen[i];
+        if (!(ready >> i & 1)) continue;
+        uint8_t *old = p->queued; p->queued = p->stage; p->stage = old; p->staged = 0;
+        p->live = 1; p->lnew = 0;   // keep a newly started ring alive but invisible to the ordinary live tick
+        // Fill the hidden buffer before publishing VS2. Only the record flip is on the path from VDONE to draw.
+        struct ring *r = live_ring(p);
+        if (!r && p->done && p->mem) r = commit_ring(p, t);
+        if (r && live_ours(r) && !dw_pixels(r->buf[(r->cur + 1) % LIVE_NB], p->queued, p->size)) {
+            r->tlast = t; a->primed |= 1u << i;
+        }
+    }
+    memcpy(a->iv, a->commit.iv, sizeof a->iv);
+    for (int i = 0; i < PH_INTS; i++) if (!(a->single && ISLOT(i) == 9)) set_int(ISLOT(i), a->iv[i]);
+    if (g_card == g_active) card_update();
+    if (missing && !ready) { g_forced++; g_late++; g_commits++; }
+}
+// VS2 means written, VDONE means the script thread has applied the values and sent their notices (nt.asm vsvc).
+// Check on each pass, never sleep here. A failed write or a missing model gets the same deadline as a lost chunk.
+// the flip's offset from VDONE (DEV, tunable live: PDIR/flipms, read every second): > 0 waits that many ms more after
+// VDONE (the UI redraws from the values a frame after they're applied); < 0 flips as soon as the values are written
+static double g_flipms;
+static void commit_flip(struct app *a, double t) {
+    if (!a->flip || !a->shown) return;
+    if (!a->published && g_vpid == g_pid) {
+        a->published = 1;
+        for (int i = 0; i < PH_INTS; i++) if (!(a->single && ISLOT(i) == 9) && !g_isent[ISLOT(i)]) a->published = 0;
+        a->at = g_vseq;
+    }
+    uint32_t done;
+    if (g_flipms < 0 && a->published) ;
+    else if (!a->published || dr(VDONE, &done, sizeof done) || (int32_t)(done - a->at) < 0) {
+        if (t - a->since < COMMIT_WAIT) return;
+        a->forced = 1;
+    } else if (g_flipms > 0) {
+        if (!a->vdt) a->vdt = t;
+        if (t - a->vdt < g_flipms / 1000 && t - a->since < COMMIT_WAIT) return;
+    }
+    a->vdt = 0;
+    for (int i = 0; i < a->npics; i++) if (a->flip >> i & 1) {
+        struct pic *p = &a->pic[i]; struct ring *r = live_ring(p);
+        uint8_t *old = p->data; p->data = p->queued; p->queued = old;
+        p->done = p->live = 1; p->lnew = 0;
+        if (r) {
+            int nx = (r->cur + 1) % LIVE_NB;
+            if ((a->primed >> i & 1) && live_ours(r) && !dw(r->entry, &r->word[nx], 4)) {
+                r->cur = nx; r->nf++; r->tlast = r->tw = t;
+            } else { live_end(r, "commit failed"); p->mem = 0; g_picnow = 1; a->forced = 1; }
+        } else {
+            uint64_t mem;
+            if (p->mem && tex_check(p->tex, p, &mem) && mem == p->mem) {
+                p->tlive = t; if (pic_paint(p, mem)) a->forced = 1;
+            } else { p->mem = 0; g_picnow = 1; a->forced = 1; }
+        }
+    }
+    g_commits++; g_together += !a->forced; g_forced += a->forced;
+    if (phone_now() - a->since > 1.0 / 60) g_late++;
+    a->flip = 0;
+}
 static void net_poll(double t) {
-    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_int i; struct ph_text x; struct ph_code c; struct ph_codew w; struct ph_rodataw ro; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
+    union { struct ph_hdr h; struct ph_reg r; struct ph_scr s; struct ph_pic p; struct ph_commit tick; struct ph_int i; struct ph_text x; struct ph_code c; struct ph_codew w; struct ph_rodataw ro; uint8_t b[sizeof(struct ph_pic) + 64]; } m;
     struct sockaddr_in from; socklen_t fl;
     for (int guard = 0; guard < 64; guard++) {
         fl = sizeof from; ssize_t n = recvfrom(g_sock, &m, sizeof m, MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
@@ -1579,10 +1891,11 @@ static void net_poll(double t) {
                                              a->card_off = !m.i.v; card_update(); }
             else if (m.i.i == PH_I_PAGE) {   // phone_page(): only the app on screen moves its own pages
                 if (g_active == (int)(a - A) && a->single && g_inapp && m.i.v >= 0 && m.i.v < PH_VPAGES) vpage_set(m.i.v, "app"); }
-            else if (m.i.i < PH_INTS) { a->iv[m.i.i] = m.i.v; if (g_active == (int)(a - A) && !(a->single && ISLOT(m.i.i) == 9)) set_int(ISLOT(m.i.i), m.i.v); if (g_card == (int)(a - A)) card_update(); } break;
+            else if (m.i.i < PH_INTS) { a->iv[m.i.i] = m.i.v; if (g_active == (int)(a - A)) lag_rx(); if (g_active == (int)(a - A) && !(a->single && ISLOT(m.i.i) == 9)) set_int(ISLOT(m.i.i), m.i.v); if (g_card == (int)(a - A)) card_update(); } break;
         case PH_TEXT: if (m.x.i < PH_TEXTS) { m.x.s[PH_TEXTLEN - 1] = 0; memcpy(a->tv[m.x.i], m.x.s, PH_TEXTLEN); if (g_active == (int)(a - A)) set_text(TSLOT(m.x.i), m.x.s);
                 if (g_card == (int)(a - A)) card_update(); } break;
         case PH_PIC: pic_chunk(a, &m.p, n); break;
+        case PH_COMMIT: if (n == (ssize_t)sizeof m.tick) commit_receive(a, &m.tick, t); break;
         case PH_PING: reply(a, &from, PH_ACK, a->slug, a->token); break;
         case PH_BYE: if (g_stage[a - A].used) { L("app %s: its old run stopped (the new one is coming in)", a->slug); break; }   // (shown until the new one replaces it)
             app_drop((int)(a - A), "stopped"); break;
@@ -1598,6 +1911,36 @@ static void send_event(struct app *a, int ev) {
     struct ph_event m; memset(&m, 0, sizeof m);
     m.h.type = PH_EVENT; m.h.ver = PH_VER; m.h.len = sizeof m; m.h.token = a->token; strncpy(m.h.slug, a->slug, sizeof m.h.slug - 1); m.ev = (uint8_t)ev;
     sendto(g_sock, &m, sizeof m, 0, (const struct sockaddr *)&a->addr, sizeof a->addr);
+    if (ev < 0xE0) lag_sent();
+}
+// an app's screen on the phone or not: in it (opened, not left for the home screen or another app) with the game's phone
+// ready. A change goes to the app as PH_EV_SHOWN / PH_EV_HIDDEN (and ph_ack.shown, for a lost event). A new registration
+// starts hidden, so an app taken over while on screen gets PH_EV_SHOWN again
+// (the phone in use since this phoned started or the game changed: a phoned that took over with an app's screen kept
+// can't tell an open phone from one put away, so until then nothing counts as on screen; on_event sets it)
+static int g_phoneseen;
+static void shown_tick(void) {
+    for (int k = 0; k < PH_MAXAPPS; k++) {
+        struct app *a = &A[k]; if (!a->used) continue;
+        int s = a->ready && g_active == k && g_inapp && live() && g_phoneseen;
+        if (s == a->shown) continue;
+        if (!s) {
+            a->waiting = 0; a->flip = 0;
+            // A temporary frame can borrow a grid icon. Release it even if the app still has grid focus.
+            for (int i = 0; i < a->npics; i++) {
+                struct pic *p = &a->pic[i];
+                if (!(p->sync & PH_PIC_TEMP)) continue;
+                struct ring *r = live_ring(p);
+                if (r) live_end(r, "off screen");
+                p->done = p->live = p->lnew = 0;
+                struct pic *o = pic_other(p->key, a);
+                if (o) { p->mem = o->mem = 0; g_picnow = 1; }
+            }
+        }
+        a->shown = s; send_event(a, s ? PH_EV_SHOWN : PH_EV_HIDDEN);
+        L("app %s: %s (ready %d, active %d, in an app %d, phone %d: model %d, ui %d %d)", a->slug, s ? "on screen" : "off screen",
+          a->ready, g_active == k, g_inapp, live(), g_mstate, g_ust[1], g_mreg);
+    }
 }
 // Grid focus while an app is open: leaving a screen for a page (Cross on a tab) gives the home grid its focus back for
 // a moment, and it re-posts the focus of the icon it last had (e.g. Frame Gen after Jellyfin FM was opened with
@@ -1673,6 +2016,8 @@ static void focus_tick(double t) {  // a held grid focus with no load after it: 
     if (g_held && t - g_holdt > g_holdfor) { g_held = 0; grid_focus(g_hold4); }
 }
 static void on_event(uint32_t e4[4]) {
+    if (!g_phoneseen) { g_phoneseen = 1; g_inapp = 0; }   // the first phone event: in an app only if this event says so (one
+                                                         // a takeover kept would flash on screen as the phone opens on home)
     // ui.page_link: focusing a tab / About posts PAGE_<n>: the next load of the app screen (Cross follows the reload link)
     // shows page n
     for (int n = 0; n < (g_active >= 0 && A[g_active].single ? NVPAGES : NPAGES); n++) if (g_active >= 0 && (e4[1] == PAGE_HASH[n] || e4[2] == PAGE_HASH[n] || e4[3] == PAGE_HASH[n])) {
@@ -2018,6 +2363,10 @@ static void prof_report(double t) {
     if (m > 0.03) L("loop: %u passes/10 s, slowest ms: net %.0f host %.0f gta %.0f guard %.0f wk %.0f model %.0f grid %.0f pics %.0f files %.0f focus %.0f values %.0f",
         passes, g_pmax[0]*1e3, g_pmax[1]*1e3, g_pmax[2]*1e3, g_pmax[3]*1e3, g_pmax[4]*1e3, g_pmax[5]*1e3, g_pmax[6]*1e3, g_pmax[7]*1e3, g_pmax[8]*1e3, g_pmax[9]*1e3, g_pmax[10]*1e3);
     else L("loop: %u passes/10 s", passes);
+    if (g_commits) { L("loop: %u picture commits/10 s, %u together after VDONE, %u late (>16.7 ms), %u forced",
+        g_commits, g_together, g_late, g_forced); g_commits = g_together = g_late = g_forced = 0; }
+    if (g_nlag) { L("lag: %u presses, ms avg/max: app reply %.1f/%.1f, to the game %.1f/%.1f, seen within %.1f/%.1f", g_nlag,
+        g_lag[0] / g_nlag * 1e3, g_lag[1] * 1e3, g_lag[2] / g_nlag * 1e3, g_lag[3] * 1e3, g_lag[4] / g_nlag * 1e3, g_lag[5] * 1e3); g_nlag = 0; memset(g_lag, 0, sizeof g_lag); }
     memset(g_pmax, 0, sizeof g_pmax); passes = 0; tl = t;
 }
 static void host_tick(double t) {   // every 5 s: a newer phoned installed? hand over now, or once the game closes
@@ -2104,7 +2453,10 @@ int main(void) {
     { FILE *o = fopen("/data/gta6-fm/phoned.owner", "r+"); if (o) { fputs(tok, o); fclose(o); } }   // a pre-0.1 host: exits
     g_sock = socket(AF_INET, SOCK_DGRAM, 0);
     { int one = 1; setsockopt(g_sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-      int rb = 4 << 20; setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &rb, sizeof rb);   // a screen's chunks come faster than one loop (up to 20 ms)
+      // a screen's chunks come faster than one loop (up to 20 ms): as big a receive buffer as the system gives, said in the log
+      for (int rb = 4 << 20; rb >= 256 << 10; rb >>= 1) if (!setsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &rb, sizeof rb)) break;
+      { int got = 0; socklen_t gl = sizeof got; getsockopt(g_sock, SOL_SOCKET, SO_RCVBUF, &got, &gl);
+        L("receive buffer %d KB%s", got >> 10, got < 4 << 20 ? " (less than the 4 MB asked: big screens may drop pieces)" : ""); }
       struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons(PH_PORT); a.sin_addr.s_addr = htonl(0x7f000001);
       for (int i = 0; i < 50 && bind(g_sock, (struct sockaddr *)&a, sizeof a); i++) usleep(100000);   // an older host may still hold the port
     }
@@ -2113,24 +2465,27 @@ int main(void) {
     while (stat(PDIR "/stop", &st)) {
         { int pend = 0; for (int i = 0; i < NV; i++) pend |= (g_iset[i] && !g_isent[i]) || (g_tset[i] && !g_tsent[i]);
           if (pend) usleep(1000);
-          else { struct pollfd pf = { g_sock, POLLIN, 0 }; poll(&pf, 1, state == 2 ? 20 : 5); } }   // an app's values wake it at once
-        PROF_BEGIN();
+          else { struct pollfd pf = { g_sock, POLLIN, 0 }; poll(&pf, 1, g_active >= 0 && A[g_active].flip ? 1 : state == 2 ? (g_inapp ? 4 : 20) : 5); } }   // check VDONE within a millisecond while a flip is pending
+        PROF_BEGIN(); g_passprev = g_passt; g_passt = g_pt;
         double t = phone_now();
+        if (g_active >= 0 && A[g_active].flip) commit_flip(&A[g_active], t);
         net_poll(t); apps_timeout(t); apps_write(); PROF(0);
         if (t - t0 > 3 && t - tlaunch > 2) { tlaunch = t; apps_launch(t); }   // (3 s: running apps register first)
         host_tick(t); pending_live(t); PROF(1);
         if (g_store_at && t >= g_store_at) { g_store_at = 0; store_ensure(); }
         if (!ready && t - t0 > 4) { ready = 1;   // started, its apps and boot payloads launched: say so (the PS5's own notification)
             notify(g_guard ? "FruitBasket: the game crashed last time - restart the PS5 before playing" : g_pid > 0 ? "FruitBasket is ready - open the phone" : "FruitBasket is ready - launch the game"); }
+        if (t - towner > 1.0) { FILE *fm = fopen(PDIR "/flipms", "r"); double v = 0; if (fm) { if (fscanf(fm, "%lf", &v) != 1) v = 0; fclose(fm); }
+            if (v != g_flipms) { L("rim flip offset %.1f ms (flipms)", v); g_flipms = v; } }
         if (t - towner > 1.0) { towner = t; FILE *o = fopen(OWNER, "r"); char b[48] = {0}; if (o) { fread(b, 1, sizeof b - 1, o); fclose(o); }
-            if (b[0] && strcmp(b, tok)) { L("---- superseded by a newer host (%s), exiting and leaving the hooks to it", b); if (g_f) fclose(g_f); return 0; } }
+            if (b[0] && strcmp(b, tok)) { live_end_all("a newer host took over"); L("---- superseded by a newer host (%s), exiting and leaving the hooks to it", b); if (g_f) fclose(g_f); return 0; } }
         if (g_mlost && g_pid > 0) {   // the game freed our models (a session / loading change): models, grid objects and values again
             g_mlost = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
             g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_gobj = g_goff = g_gity = g_gbty = 0;
             { uint32_t q = rdw(AREQ); if (q == 1 || q == 5 || q == 8) w32(AREQ, 0); }   // a request still waiting would run on the freed class
             g_htype = 0; w64(ATYPE, 0);   // the load freed the class too: reading the old one faults the game (exit 0x8b);
                                           // the binding walker finds the new one the next time the phone is used
-            g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_armed = -1; g_inapp = g_held = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
+            g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_armed = -1; g_inapp = g_held = g_phoneseen = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
             sync_reset(); set_int(3, 0); card_update();
         }
         if (t - tseen > (state == 2 ? 1.0 : 0.02)) {
@@ -2139,13 +2494,15 @@ int main(void) {
                 if (g_pid > 0) { L("game %d gone", (int)g_pid); if (g_twatch) g_twatch = time(NULL) + 10; }   // a crash's dump can come later
                 g_gpend = 0;   // a pending refresh belongs to the previous game process
                 g_pid = p; state = 0; g_mstate = g_mreg = g_gstate = 0; memset(g_ust, 0, sizeof g_ust);
+                g_warm.fn = 0; g_warm.retry = 0;
+                for (int k = 0; k < PH_MAXAPPS; k++) { A[k].waiting = 0; A[k].flip = 0; }
                 g_mretry = g_mcan = g_gretry = 0; memset(g_uretry, 0, sizeof g_uretry); memset(g_ucan, 0, sizeof g_ucan); g_htype = g_gobj = g_goff = g_gity = g_gbty = 0;
-                g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
+                g_gbusy = g_focus = 0; g_ngo = 0; g_gdirty = 1; g_tab3 = -2; g_alt = 0; g_page = 0; g_vpage = g_vtab = 0; g_armed = -1; g_active = -1; g_inapp = g_held = g_phoneseen = g_onpage = 0; memset(g_iset, 0, sizeof g_iset); memset(g_tset, 0, sizeof g_tset);
                 set_int(3, 0); card_update();   // values again for the new session
                 for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) reply(&A[k], &A[k].addr, PH_ACK, A[k].slug, A[k].token);   // apps: the game changed (ack.game: PHONE_EV_GAME) now, not at their next ping
                 seen_reset(); if (p < 0) pending_apply("the game closed");   // (with a game: pending_live, once you left FruitBasket)
                 if (p < 0) continue;
-                g_cr3 = proc_cr3(p); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }
+                g_cr3 = proc_cr3(p); live_forget(); L("game %d found", (int)p); if (!g_cr3) { L("no page tables yet"); g_pid = -1; continue; }
                 guard_check();   // (the last session's dump, if it came after its last check: before we hook this one)
                 if (g_guard) { L("game %d: not hooked (crash guard: reboot first)", (int)p); state = 4; } else { g_twfrom = time(NULL); g_twatch = (time_t)1 << 62; }   // watched while it runs
             }
@@ -2162,6 +2519,7 @@ int main(void) {
         if (phone_trigger("areafull")) { apps_unplace(); g_abump = TOTAL + APPAREA - 64; g_tab3 = -2; L("areafull (test): the app area counts as full"); }   // the next screen shown moves to a new buffer
         if (phone_trigger("killgame")) { L("killgame: ending game process %d (rc %d)", (int)g_pid, kill(g_pid, SIGKILL)); continue; }
         if (state == 2) edit_poll();      // first: a load is waiting on it
+        if (g_warm.fn && gm_prepare(g_warm.slot, 1) < 0) g_warm.retry = t + 5;
         wk_poll(&wseen); PROF(4); model_tick(t); ui_tick(t); nc_tick(t); PROF(5); grid_learn(t); grid_tick(t); PROF(6); pics_tick(t); PROF(7);
         if (g_rollreq && state == 2) { g_rollreq = 0; if (!area_roll()) state = 1; }   // the app area is full (place_screen)
         if (state == 1) {   // the buffer comes with the game's next file load: until then everything else runs as usual (events,
@@ -2198,9 +2556,12 @@ int main(void) {
             uint32_t e4[4]; if (dr(EENT + (eseen & 63) * 16, e4, 16)) continue;
             if (e4[0] == CELLPHONE) on_event(e4);
         }
-        PROF(8); focus_tick(t); fpage_tick(t); PROF(9);
+        PROF(8); focus_tick(t); fpage_tick(t); shown_tick(); live_tick(t); PROF(9);
         if (g_active >= 0) screen_switch(g_active);   // no-op while TAB[3] already holds the active app's page
-        values_sync(); PROF(10); prof_report(t);
+        if (g_active >= 0 && A[g_active].waiting) commit_submit(&A[g_active], phone_now());
+        values_sync();
+        if (g_active >= 0 && A[g_active].flip) commit_flip(&A[g_active], phone_now());
+        PROF(10); prof_report(t);
     }
     for (int k = 0; k < PH_MAXAPPS; k++) if (A[k].used) { reply(&A[k], &A[k].addr, PH_RESET, A[k].slug, A[k].token); pics_release(&A[k]); }
     if (g_pid > 0 && state >= 1 && state != 4) uninstall();

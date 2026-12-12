@@ -97,9 +97,10 @@ def label(name, raw=' ', style='WIDGET_SUBHEADER_TEXT', lp=None, color=None, siz
     if color: k.append(V('Color', color))
     if size: k.append(['A', 'PointSize', 0x10, struct.pack('<q', size)])
     return ITEM('UIText', *k)
-def image(name, tex, lp, color=None, flip=False, binding=None):
-    """Game texture `tex` stretched to lp (color tints it; white = as is)."""
-    k = [lp] + ([binding] if binding else []) + [_typed('SpecializedLayoutParams', 'rage__fwuiStretchParams'), V('Name', name)] + ([V('Color', color)] if color else [])
+def image(name, tex, lp, color=None, flip=False, binding=None, fill=False):
+    """Game texture `tex` in lp, kept in proportion (color tints it; white = as is). fill=True: stretched to lp's
+    whole box, any shape (Stretch FILL, as the game's own backgrounds)."""
+    k = [lp] + ([binding] if binding else []) + [_typed('SpecializedLayoutParams', 'rage__fwuiStretchParams', *([V('Stretch', 'FILL')] if fill else [])), V('Name', name)] + ([V('Color', color)] if color else [])
     if flip: k.append(['A', 'FlipHorizontal', 0x20, b''])
     return ITEM('UIImage', *k, V('TiledTextureId', tex))
 def panel(name, children, lp=None, behaviors=None, binding=None):

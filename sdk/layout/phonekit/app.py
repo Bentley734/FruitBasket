@@ -133,7 +133,7 @@ def needs_text(reqs):
 class App:
     def __init__(self, name, slug, glyph, card=False, card_art=None, card_controls=False, header_color='COLOR_THEME_ACCENT_PRIMARY',
                  background='COLOR_BACKGROUND_XDARK', icon=None, icon_corner=0.5, title=None, header_style=None, header_bg=None, header_text_color=None, header_items=None, footer_items=None, footer_height=0, about=None, about_label='About',
-                 version='0.1', requires=(), description='', changes='', credits=(), credits_color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', credits_bg=None, tab_hotkey=False, depends=(), bar_items=None, bar_height=0, parents=None, single=True, no_credits=()):
+                 version='0.1', requires=(), description='', changes='', credits=(), credits_color='COLOR_TEXT_LIGHT_EMPHASIS_MEDIUM', credits_bg=None, tab_hotkey=False, depends=(), bar_items=None, bar_height=0, parents=None, single=True, no_credits=(), header=True):
         """name: shown under the grid entry and in the header (up to 47 bytes); slug: short id ([a-z0-9_], up to 23
         chars: payload name, /data/fruitbasket/apps/<slug>); glyph: the icon, one of framework.GLYPHS (texture names);
         card: show the home-screen card for this app (one app at a time has it: the first that asks). It shows the app's
@@ -173,6 +173,7 @@ class App:
         self.tab_hotkey = tab_hotkey
         self.bar_items, self.bar_height = bar_items, bar_height
         self.parents, self.single = dict(parents or {}), single
+        self.header = header   # False: no nav bar, the content takes the whole screen (a game; its own About / Back buttons)
         self.depends = list(depends)   # stores install these packages first (e.g. the payload this app controls)
         assert version and len(version) < 16 and '"' not in version, version
         self.version, self.requires = version, [tuple(r) for r in requires]
@@ -257,7 +258,8 @@ class App:
         painted into at runtime (use it as image()'s texture). size: the texture size to borrow (128 or 256 pixels
         square; picture.POOL); fit=True keeps a non-square image whole (centred on transparency). One app's pictures borrow distinct textures; two apps may pick the same one (the host paints it with the image of the app on screen).
         slot: a name for a picture app.c replaces at runtime (phone_picture(PIC_<SLOT>, ...)): src is what it shows
-        until then; each slot has its own texture, the same one on every page."""
+        until then; each slot has its own texture, the same one on every page. With src=None only committed
+        frames use the texture, while on screen (PH_CAP_COMMIT_64K)."""
         if slot:
             if slot in self.pic_slots: return self.pictures[self.pic_slots[slot]][0]
             self.pic_slots[slot] = len(self.pictures); src = (slot, src)   # (never shared with an equal image)
@@ -289,7 +291,7 @@ class App:
         set_text(kid(named(t, 'RECT_Background'), 'Color'), bg); set_text(kid(named(t, 'RECT_Header'), 'Color'), hbg)
         grid = named(t, 'GRD_Content'); gk = kid(grid, 'Children')[3]
         # header items: in one full-width navigable in row 0 (no grid row), so Up from anywhere in the content reaches it
-        hi = self.header_items() if self.header_items else [self.back_button() if page == ui.ABOUT else self.about_button()] if self.about else []
+        hi = [] if not self.header else self.header_items() if self.header_items else [self.back_button() if page == ui.ABOUT else self.about_button()] if self.about else []
         # (a navigable only around something focusable: an empty one - a page whose header is just text - left the
         # page's rows stuck on the first one)
         focusable_in = lambda xs: bool(find(xs, lambda n: n[1] == 'Item' and attr(n, 'type') == 'uiScreenFocusableBehavior'))
@@ -324,7 +326,7 @@ class App:
                 flowop(ui.HOME_LINK if nx == 0 else '%s%d' % (ui.PAGE_LINK, ui.PAGE_MAP.get(nx, nx))),
                 ui.V('HintText', 'SM_CHANGE_TAB'), ui.V('Message', 'rage__fwuiInputMessageItemNavigatePage')))
         rows = kids(kid(kid(named(t, 'GRD_Content'), 'SpecializedLayoutParams'), 'rows'), 'Item')
-        rows[0][3][0][3] = struct.pack('<d', 96.0); rows[1][3][0][3] = struct.pack('<d', 1184.0)   # slimmer header (fill weights)
+        rows[0][3][0][3] = struct.pack('<d', 96.0 if self.header else 0.0); rows[1][3][0][3] = struct.pack('<d', 1184.0)   # slimmer header (fill weights); none: header=False
         bar = self.bar_items() if self.bar_items else []
         below = (self.footer_height if self.footer_items else 0) + self.credits_h + (self.bar_height if bar else 0)
         if below:                          # footer and credits: in the scroll viewer's grid row, bottom-aligned, over it
@@ -385,12 +387,17 @@ class App:
             def lit(x): return bool(find([x], lambda m: m[1] == 'Path' and text(m) == '^.^.BehaviorSet.Behaviors.focusable.Focused'))
             def is_nav(x): return any(attr(b, 'type') == 'uiScreenNavigationBehavior' for bs in kids(x, 'BehaviorSet') for b in kids(kid(bs, 'Behaviors'), 'Item'))
             def own(x): return any(attr(b, 'type') == 'uiScreenFocusableBehavior' for bs in kids(x, 'BehaviorSet') for b in kids(kid(bs, 'Behaviors'), 'Item'))
+            # (not an element that can be hidden: its own Visible binding. Entering a page with the entry focus on a
+            # hidden button left it half focused: Cross on the header's Settings also pressed the next button of the
+            # row, FruityMusic's Prev on a game station, whose first row (shuffle) is hidden then)
+            def hideable(x): return any(text(kid(kid(m, 'MemberPath'), 'Path')) == 'Visible' for b in kids(x, 'BindingSet') for m in kids(kid(b, 'LinkRequests'), 'Item'))
             hit = []
             def walk(n):
                 if hit or n[0] != 'S' or n[1] in ('BindingSet', 'BehaviorSet'): return
                 if n[1] == 'Item' and kids(n, 'Children') and is_nav(n):
                     ch = [x for x in kid(n, 'Children')[3] if x[0] == 'S' and x[1] == 'Item']
                     for j, x in enumerate(ch):
+                        if hideable(x): continue
                         if own(x) and lit(x): hit.append((n, j)); return
                         walk(x)
                         if hit: return
@@ -603,6 +610,9 @@ class App:
         ents = []
         for i, (tex, src, corner, fit) in enumerate(self.pictures):
             w, h, fmt = picture.POOL[tex]; assert fmt == picture.FMT_BC7
+            if isinstance(src, tuple) and src[1] is None:
+                ents.append('{0x%016xull, %d, %d, 0x%02x, %d, 0}' % (picture.key(tex), w, h, fmt, w * h))
+                continue
             if isinstance(src, tuple): src = src[1]   # a slot's first image
             b = picture.bc7(picture.load_rgba(src, w, h, corner, fit))
             L.append('static const uint8_t PIC%d[%d] = {%s};' % (i, len(b), ','.join(str(x) for x in b)))

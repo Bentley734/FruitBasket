@@ -33,8 +33,14 @@
 #define PH_EV_LEFT  0x80       // | i: app event i from Left (ui.adjustable rows; Right / Cross send i); app events < 0x60
 #define PH_EV_PAGE  0xE0       // + n: page n of the app was put on screen (host -> app event)
 #define PH_EV_CARD  0xF0       // the card's transport buttons: + 0 prev, 1 play/pause, 2 next (events of the card app)
+#define PH_EV_SHOWN  0xF4      // the app's screen came on the phone (PH_CAP_SHOWN hosts; ph_ack.shown says it too)
+#define PH_EV_HIDDEN 0xF5      // it went away: the app left (home screen, another app), the game's phone gone
 #define PH_MAXPAGES 8          // screens per app (pages: tabs, About); the screen file is their concatenation
 #define PH_VPAGES   16         // pages of a single-screen app (panels of one screen; PH_CAP_EXT hosts, else 8)
+#define PH_CAP_COMMIT_64K 16   // PH_COMMIT accepts 256 x 256 BC7 frames and PH_PIC_TEMP
+#define PH_CAP_COMMIT 8        // ph_ack.caps: PH_PIC_SYNC frames and app ints together (PH_COMMIT)
+#define PH_CAP_LIVE 4          // ph_ack.caps: PH_PIC_LIVE frames shown tear-free at up to 30 fps (FruitBasket 0.2.4)
+#define PH_CAP_SHOWN 2         // ph_ack.caps: PH_EV_SHOWN / PH_EV_HIDDEN and ph_ack.shown (FruitBasket 0.2.4)
 #define PH_CAP_EXT  1          // ph_ack.caps: PH_INTS / PH_TEXTS / PH_MAXEV_ALL / PH_VPAGES / PH_I_PAGE as above (FruitBasket 0.2)
 
 // The control block phoned shares with its game hooks (ctl.inc) holds the native-call (NC) block, which payloads write
@@ -54,7 +60,7 @@
 #define FB_NC_BEAT   0xe74     // u32 +1 per pass through the always-on hook
 #define FB_NC_SEEN   0xe78     // 8 x u32 recent script ids (slot id & 7)
 
-enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW, PH_RODATAW,   // app -> host
+enum { PH_REG = 1, PH_SCR, PH_INT, PH_TEXT, PH_PING, PH_BYE, PH_PIC, PH_CODE, PH_DATA, PH_CODEW, PH_RODATAW, PH_COMMIT,   // app -> host
        PH_ACK = 16, PH_EVENT, PH_RESET, PH_CODEACK };                         // host -> app
 
 struct ph_hdr { uint8_t type, ver; uint16_t len; uint32_t token; char slug[24]; };   // token: this run of the app
@@ -75,7 +81,15 @@ struct ph_reg { struct ph_hdr h; char name[48]; uint8_t glyph, nev, card, card_a
 struct ph_scr { struct ph_hdr h; uint32_t off, n; uint8_t data[PH_CHUNK]; };
 struct ph_int { struct ph_hdr h; uint8_t i, pad[3]; int32_t v; };
 struct ph_text { struct ph_hdr h; uint8_t i, pad[3]; char s[PH_TEXTLEN]; };
-struct ph_pic { struct ph_hdr h; uint8_t idx, gen, pad[2]; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
+struct ph_pic { struct ph_hdr h; uint8_t idx, gen, flags, pad; uint32_t off, n; uint8_t data[PH_CHUNK]; };   // gen: 0 = the registered image, 1.. = phone_picture()'s
+#define PH_PIC_LIVE 1          // ph_pic.flags: a frame of moving pictures (phone_frame; PH_CAP_LIVE hosts, older ones paint it as phone_picture)
+#define PH_PIC_SYNC 2          // keep this generation staged until a commit names it
+#define PH_PIC_TEMP 4          // no registered still: return the texture to its other user when hidden
+#define PH_SYNC_MAX 4
+#define PH_SYNC_SIZE 65536
+// One snapshot per changed tick. gen[i] = 0 for pictures outside the group. Repeat unchanged generations too:
+// a lost commit, or the next tick changing only an int, mustn't let the ints get ahead of the pictures.
+struct ph_commit { struct ph_hdr h; uint32_t seq; int32_t iv[PH_INTS]; uint8_t gen[PH_MAXPICS]; };
 
 // Each receipt bit covers one complete chunk. The last chunk may be shorter.
 static inline int ph_pic_chunk_valid(const struct ph_pic *chunk, size_t received, uint32_t picture_size) {
@@ -87,9 +101,11 @@ static inline int ph_pic_chunk_valid(const struct ph_pic *chunk, size_t received
 }
 struct ph_ack { struct ph_hdr h; uint32_t app_id; uint8_t have_screen, live, focused, open; uint32_t pics;   // pics: bit i = picture i arrived
                 uint32_t caps;      // PH_CAP_*: appended (an older host's ack ends before it: caps 0)
-                int32_t game; };    // the game's process id, 0: none (appended in 0.2.0; phone_game_pid, PHONE_EV_GAME)
+                int32_t game;       // the game's process id, 0: none (appended in 0.2.0; phone_game_pid, PHONE_EV_GAME)
+                uint8_t shown, pad2[3]; };   // 1: the app's screen is on the phone (appended in 0.2.4, PH_CAP_SHOWN)
 #define PH_ACK_V3 offsetof(struct ph_ack, caps)
 #define PH_ACK_V4 offsetof(struct ph_ack, game)   // an ack with caps, without the game
+#define PH_ACK_V5 offsetof(struct ph_ack, shown)  // an ack with the game, without shown (0.2.0 .. 0.2.3)
 struct ph_event { struct ph_hdr h; uint8_t ev, pad[3]; };
 
 // Code space in the game for any payload (FruitBasket 0.2; fbcode.h): CODE asks for len bytes of executable game memory

@@ -150,6 +150,17 @@ lists filled by `app.c`, a details page.
 host paints your image over a borrowed one while the app runs (`phonekit.picture.POOL`). Up to 24 per app. Keep image
 files out of the repo unless you own them.
 
+`phone_picture(i, bc7, size)` swaps a picture for new pixels (about twice a second at most). For moving pictures use
+`phone_frame(i, bc7, size)` once per frame, up to 30 fps, and only while it can be seen (`phone_shown()`, or
+`phone_live()` for an icon). Set `CFLAGS += -DPHONE_TICK_S=0.03` in the Makefile so `app_tick()` runs often enough.
+FruitBasket 0.2.4 can buffer up to four moving pictures at once, or two at 256 × 256. When the buffers are full,
+other pictures may tear. Older hosts show about 2 frames a second.
+
+To show frames together with this tick’s integers, call `phone_sync_frames(mask)` before `phone_frame()` in
+`app_tick()`. Set bit `i` for each picture slot you want to include (up to four). Check `PH_CAP_COMMIT` for
+128 × 128 frames and `PH_CAP_COMMIT_64K` for 256 × 256 or for slots declared with `app.picture(None, slot=...)`.
+Those slots borrow a picture only while the app is shown. Call `phone_sync_frames(0)` to stop grouping updates.
+
 Apps running together can't hold the same texture: the host refuses it to the app that registers second, which then
 shows the other app's images. Every app picks from the same pool in the same order, so give an app with its own
 pictures a reserved set (`picture.RESERVED`). Images every app draws the same (link logos, look's back chevron) use
@@ -180,6 +191,7 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_int(i, v)`, `phone_text(i, s)` | set a live value, any time |
 | `phone_live()` | 1 while the app is on the phone |
 | `phone_focused()` | 1 while its grid icon has focus |
+| `phone_shown()` | 1 while the app's screen is on the phone, 0 when not (`PHONE_EV_SHOWN` / `PHONE_EV_HIDDEN` come on each change). -1: the host can't say. 0.2.4 hosts |
 | `phone_card_hotkey(on)` | Triangle on the home screen opens the card app |
 | `phone_card_show(on)` | show (1, default) or hide (0) the card app's card on the home screen |
 | `phone_code_alloc(tag, len, near)` | executable space in the game for the app's own hooks: an address, or 0 (`phone_code_status()`). Same tag, same block for the game's run. Rules: `fbcode.h`. 0.2 hosts |
@@ -194,7 +206,8 @@ once a tick; `CFLAGS += -DPHONE_TICK_S=0.04` in the Makefile (after the include)
 | `phone_needs()` | 1 while the Needs screen is up |
 
 Extra events: `PHONE_EV_PAGE(n)` when page n comes on screen, `PHONE_EV_CARD_PREV` / `_PLAYPAUSE` / `_NEXT` from the
-card, `PHONE_EV_GAME` when the game process changes, and `ev | PHONE_EV_LEFT` for Left on an adjustable row.
+card, `PHONE_EV_SHOWN` / `PHONE_EV_HIDDEN` when the app's screen comes on or goes away (start and stop anything that's only
+for the screen, like animations, there), `PHONE_EV_GAME` when the game process changes, and `ev | PHONE_EV_LEFT` for Left on an adjustable row.
 
 The rest is plain C on the PS5 payload SDK: sockets, files and threads all work.
 
