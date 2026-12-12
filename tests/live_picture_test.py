@@ -30,10 +30,7 @@ static int live(void) { return 1; }
 static void tex_probe(void) {}
 static double phone_now(void) { return now; }
 static int pic_shared(uint64_t key) { return key == 2; }
-static struct pic *pic_other(uint64_t key, const struct app *app) { (void)key; (void)app; return NULL; }
-static int pic_painted_by_other(const struct pic *p, const uint8_t *image) { (void)p; (void)image; return 0; }
 static uint64_t tex_find(const struct pic *p) { (void)p; return TEX; }
-static int tex_taken(uint64_t tex, const struct pic *p) { (void)tex; (void)p; return 0; }
 static int tex_check(uint64_t tex, const struct pic *p, uint64_t *mem) { (void)p; *mem = ADDRESS; return tex == TEX; }
 static int dr(uint64_t mem, void *out, size_t size) {
     assert(mem && mem + size <= sizeof memory);
@@ -166,6 +163,51 @@ static void run(int legacy, int fallback) {
     assert(displayed() == 0x23);
 }
 
+static void grid_icon(int video, int fallback) {
+    w32(TEX + 0x78, RECORD); w32(RECORD, ADDRESS >> 8);
+    memset(pixels, 0x23, SIZE);
+    struct app *a = &A[video], *store = &A[1 - video];
+    *store = (struct app){.used = 1, .ready = 1, .npics = 1, .slug = "fruitbasket"};
+    *a = (struct app){.used = 1, .ready = 1, .single = 1, .npics = 1, .slug = "live_example"};
+    for (int k = 0; k < 2; k++)
+        A[k].pic[0] = (struct pic){.key = 1, .w = 256, .h = 256, .fmt = 0x62, .size = SIZE,
+                                  .data = malloc(SIZE), .got = calloc(16, 1)};
+    live_page_register(a, &(struct ph_reg){.flags = PH_REG_LIVE_PAGE});
+    g_active = video; g_inapp = g_vpage = 0; g_phoneseen = 1;
+    g_lvfail = 0; no_ring = fallback;
+    picture(store, 0, 0x41, 16, 1);
+    picture(a, 0, 0x31, 16, 1);
+    pics_tick(++now);
+    assert(displayed() == 0x41);
+
+    g_inapp = 1; shown_tick(); pics_tick(now + .01);
+    assert(displayed() == 0x31);
+    picture(a, 1, 0x32, 16, 1);
+    live_tick(now);
+    assert(displayed() == 0x32 && live_owns(&a->pic[0]) == !fallback);
+    g_inapp = 0; shown_tick();   // Video keeps grid focus
+    pics_tick(now + .01);
+    assert(displayed() == 0x41 && !memcmp(pixels, store->pic[0].data, SIZE));
+    pics_tick(++now);
+    assert(displayed() == 0x41);
+
+    // Close before the first frame, part-way through a picture pass.
+    g_inapp = 1; shown_tick(); pic_tick(video, 0);
+    assert(displayed() == 0x31);
+    g_inapp = 0; shown_tick(); pics_tick(now + .01);
+    assert(displayed() == 0x41);
+
+    if (!fallback) {   // an ordinary moving picture has no live-page restore on hide
+        a->live_picture = 0;
+        g_inapp = 1; shown_tick(); pics_tick(++now);
+        assert(live_start(&a->pic[0]) && displayed() == 0x31);
+        g_inapp = 0; shown_tick(); pics_tick(now + .01);
+        assert(displayed() == 0x41 && !live_owns(&a->pic[0]));
+    }
+    pics_release(a); pics_release(store);
+    assert(displayed() == 0x23);
+}
+
 static void committed_frame(void) {
     struct app *a = &A[0];
     *a = (struct app){.used = 1, .shown = 1, .npics = 1};
@@ -200,6 +242,8 @@ int main(void) {
     run(0, 1);
     run(1, 0);
     committed_frame();
+    grid_icon(0, 0);
+    grid_icon(1, 1);
     puts("live picture: foreground, complete frames, pacing and restoration passed");
     return 0;
 }
@@ -220,7 +264,7 @@ source = '''
 struct sockaddr_in { unsigned unused; };
 ''' + host_part("struct app {", "static struct app A") + STUBS + host_part(
     "static int live_page_visible(", "// ---- pictures:") + host_part(
-    "static void live_page_register(", "static struct pic *pic_other(") + host_part(
+    "static void live_page_register(", "// A write that fails part-way") + host_part(
     "static int pic_paint(", "static void launch_note(") + host_part(
     "static int pic_gen_newer(", "// ---- code space for payloads") + host_part(
     "#define ISLOT(", "\n") + "\n" + host_part(

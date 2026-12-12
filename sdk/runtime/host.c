@@ -1241,6 +1241,9 @@ static void live_tick(double t) {
 }
 #define REPAINT_S 5.0
 #define REPAINT_MAX 6
+static int store_icon(int k, int i) {
+    return !i && A[k].pic[i].w == 256 && !strcmp(A[k].slug, "fruitbasket");
+}
 static void pic_tick(int k, int i) {        // one picture: find its texture, paint it, keep it painted
     struct pic *p = &A[k].pic[i]; uint64_t mem = 0;
     if (!p->done || live_owns(p)) return;   // moving: live_tick keeps it
@@ -1252,17 +1255,26 @@ static void pic_tick(int k, int i) {        // one picture: find its texture, pa
     // A shared one (the credits' logos, the same image in every app): the lowest app slot with it (two apps whose logo
     // builds differed - FruityFish's own SDK copy - repainted it in turn ~4 times a second for hours). Any other (two
     // apps' builds picked the same picture.POOL texture): the app on screen, else whichever painted it last, else the
-    // lowest slot - so each app shows its own image, and going back to the home screen repaints nothing
-    struct pic *o = NULL; int shared = pic_shared(p->key);
+    // lowest slot. FruitBasket's grid icon is borrowed only while the other app is shown: grid focus alone
+    // (g_active) can stay on that app after it closes.
+    struct pic *o = NULL; int shared = pic_shared(p->key), icon = store_icon(k, i);
     for (int j = 0; j < PH_MAXAPPS; j++) if (A[j].used && j != k) for (int q = 0; q < A[j].npics; q++) {
         struct pic *r = &A[j].pic[q];
         if (r->key != p->key || !r->done) continue;
+        int other_icon = store_icon(j, q);
         int yield = shared ? j < k
+                  : icon ? A[j].shown
+                  : other_icon ? !A[k].shown
                   : k == g_active ? 0                              // on screen: ours
                   : j == g_active ? 1                              // the other app is on screen: theirs
                   : r->mem ? !p->mem || j < k                      // neither: whoever paints it now keeps it
                   : !p->mem && j < k;
         if (yield) { p->mem = 0; p->painted[0] = 0; return; }
+        if (icon || other_icon) {   // hand off now, even if the other picture's turn is in a later pass
+            struct ring *ring = live_ring(r);
+            if (ring) live_end(ring, "off screen");
+            r->mem = 0;
+        }
         o = r; }
     if (mem != p->mem) {                // new (or the game reloaded it): keep the original pixels, then ours
         uint8_t first[16];
@@ -1984,6 +1996,7 @@ static void shown_tick(void) {
             reply(a, &a->addr, PH_ACK, a->slug, a->token);
         }
         if (s == was) continue;
+        g_picnow = 1;   // borrow or return the grid icon even when focus hasn't moved
         if (!s) {
             a->waiting = 0; a->flip = 0;
             // A temporary frame can borrow a grid icon. Release it even if the app still has grid focus.

@@ -10,7 +10,7 @@ stubs = r'''
 #define PH_MAXAPPS 2
 #define PH_MAXPICS 1
 #define PH_CHUNK 4096
-static struct app { int used, npics, live_picture; char slug[24]; struct pic pic[1]; } A[PH_MAXAPPS];
+static struct app { int used, npics, live_picture, shown; char slug[24]; struct pic pic[1]; } A[PH_MAXAPPS];
 enum { SIZE = 8192 };
 static const uint64_t backing[] = {0x100000, 0x200000};
 static uint8_t pixels[2][SIZE];
